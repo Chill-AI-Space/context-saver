@@ -1,0 +1,15 @@
+{
+  "name": "context-saver",
+  "version": "0.1.0",
+  "description": "Pre-compact context compression hook for Claude Code — preserves important context before auto-compact destroys it",
+  "type": "module",
+  "bin": {
+    "context-saver": "./bin/context-saver.js"
+  },
+  "scripts": {
+    "build": "node --experimental-strip-types --experimental-transform-types src/build.ts",
+    "test": "node --experimental-strip-types --experimental-transform-types src/test-analyze.ts"
+  },
+  "keywords": ["claude-code", "context", "compression", "hook"],
+  "license": "MIT"
+}
