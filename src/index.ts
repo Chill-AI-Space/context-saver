@@ -4,7 +4,7 @@ import { compressChunks } from './compressor.ts';
 import { backupJsonl, applyCompression } from './jsonl-editor.ts';
 import { writeCompressionLog, printSummary } from './logger.ts';
 import type { CompressionLog } from './logger.ts';
-import { DEFAULT_CONFIG, type Config } from './config.ts';
+import { loadConfig } from './config.ts';
 
 /** Read hook input from stdin */
 async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: string }> {
@@ -27,7 +27,7 @@ async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: 
 }
 
 export async function run(): Promise<void> {
-  const config: Config = DEFAULT_CONFIG;
+  const config = loadConfig();
   const log = (msg: string) => process.stderr.write(`[context-saver] ${msg}\n`);
 
   // 1. Read hook input
