@@ -2,7 +2,7 @@
 # Wrapper for claude that re-launches with saved prompt after context compression.
 # Usage: cclaude [args...]  (or alias claude=cclaude)
 
-CONFIG_DIR="$HOME/.config/context-saver"
+CONFIG_DIR="$HOME/.config/compact-by-parts"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 FLAGS_FILE="$CONFIG_DIR/pending-flags.txt"
@@ -39,12 +39,12 @@ while true; do
     fi
 
     if [ -n "$SESSION" ]; then
-      claude --resume "$SESSION" "${SAVED_FLAGS[@]}" -p "$PROMPT"
+      env -u CLAUDECODE claude --resume "$SESSION" "${SAVED_FLAGS[@]}" -p "$PROMPT"
     else
-      claude --continue "${SAVED_FLAGS[@]}" -p "$PROMPT"
+      env -u CLAUDECODE claude --continue "${SAVED_FLAGS[@]}" -p "$PROMPT"
     fi
   else
-    claude "$@"
+    env -u CLAUDECODE claude "$@"
   fi
   # If compression saved a new prompt, loop; otherwise exit
   [ ! -f "$PENDING" ] && break

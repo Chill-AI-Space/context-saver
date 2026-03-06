@@ -63,11 +63,11 @@ export const DEFAULT_CONFIG: Config = {
 
   // Keep backup of original JSONL before compression
   backupEnabled: true,
-  logsDir: `${HOME}/.config/context-saver/logs`,
-  backupsDir: `${HOME}/.config/context-saver/backups`,
+  logsDir: `${HOME}/.config/compact-by-parts/logs`,
+  backupsDir: `${HOME}/.config/compact-by-parts/backups`,
 };
 
-export const CONFIG_PATH = `${HOME}/.config/context-saver/config.json`;
+export const CONFIG_PATH = `${HOME}/.config/compact-by-parts/config.json`;
 
 export function loadConfig(): Config {
   try {
@@ -87,7 +87,7 @@ export function printConfig(): void {
   } catch {}
 
   const w = process.stdout.write.bind(process.stdout);
-  w('\n context-saver configuration\n');
+  w('\n compact-by-parts configuration\n');
   w(`  Config file: ${CONFIG_PATH}\n\n`);
 
   const sections: { title: string; keys: (keyof Config)[] }[] = [

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
-const CONFIG_DIR = join(HOME, '.config', 'context-saver');
+const CONFIG_DIR = join(HOME, '.config', 'compact-by-parts');
 const PENDING_FILE = join(CONFIG_DIR, 'pending-prompt.txt');
 const SESSION_PENDING = join(CONFIG_DIR, 'pending-session.txt');
 const LOCK_FILE = join(CONFIG_DIR, 'compressing.lock');

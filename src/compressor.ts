@@ -42,7 +42,7 @@ function getApiConfig(): { type: 'vertex'; token: string; project: string } | { 
     return { type: 'gemini', apiKey: process.env.GEMINI_API_KEY };
   }
 
-  const configPath = join(HOME, '.config', 'context-saver', 'gemini-key.txt');
+  const configPath = join(HOME, '.config', 'compact-by-parts', 'gemini-key.txt');
   try {
     const key = readFileSync(configPath, 'utf-8').trim();
     return { type: 'gemini', apiKey: key };
@@ -51,7 +51,7 @@ function getApiConfig(): { type: 'vertex'; token: string; project: string } | { 
   }
 
   throw new Error(
-    'No API access found. Set up gcloud ADC, GEMINI_API_KEY env var, or write key to ~/.config/context-saver/gemini-key.txt'
+    'No API access found. Set up gcloud ADC, GEMINI_API_KEY env var, or write key to ~/.config/compact-by-parts/gemini-key.txt'
   );
 }
 
@@ -132,7 +132,7 @@ async function callGemini(
 
     if (res.status === 429 && attempt < retries) {
       const delay = (attempt + 1) * config.geminiRetryDelayMs;
-      process.stderr.write(`[context-saver] Rate limited, retrying in ${delay / 1000}s...\n`);
+      process.stderr.write(`[compact-by-parts] Rate limited, retrying in ${delay / 1000}s...\n`);
       await new Promise(r => setTimeout(r, delay));
       continue;
     }
@@ -158,7 +158,7 @@ export async function compressChunks(
   config: Config,
 ): Promise<CompressResult[]> {
   const apiConfig = getApiConfig();
-  process.stderr.write(`[context-saver] Using ${apiConfig.type === 'vertex' ? 'Vertex AI' : 'Gemini API'}\n`);
+  process.stderr.write(`[compact-by-parts] Using ${apiConfig.type === 'vertex' ? 'Vertex AI' : 'Gemini API'}\n`);
 
   const results: CompressResult[] = [];
 
@@ -184,7 +184,7 @@ export async function compressChunks(
           };
         } catch (err: any) {
           // On failure, keep original (fail-safe)
-          process.stderr.write(`[context-saver] Compression failed for line ${chunk.lineIndex}: ${err.message}\n`);
+          process.stderr.write(`[compact-by-parts] Compression failed for line ${chunk.lineIndex}: ${err.message}\n`);
           return {
             lineIndex: chunk.lineIndex,
             originalSize: contentStr.length,

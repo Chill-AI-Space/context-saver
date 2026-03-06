@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
+import { execSync } from 'node:child_process';
 import { findCurrentSession } from './session-finder.ts';
 import { analyzeSession } from './context-analyzer.ts';
 import { compressChunks } from './compressor.ts';
@@ -8,9 +9,11 @@ import type { CompressionLog } from './logger.ts';
 import { loadConfig } from './config.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
-const CONFIG_DIR = `${HOME}/.config/context-saver`;
+const CONFIG_DIR = `${HOME}/.config/compact-by-parts`;
 const PENDING_FILE = `${CONFIG_DIR}/pending-prompt.txt`;
 const SESSION_FILE = `${CONFIG_DIR}/pending-session.txt`;
+const TTY_FILE = `${CONFIG_DIR}/pending-tty.txt`;
+const FLAGS_FILE = `${CONFIG_DIR}/pending-flags.txt`;
 const LOCK_FILE = `${CONFIG_DIR}/compressing.lock`;
 
 /** Read hook input from stdin */
@@ -33,16 +36,58 @@ async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: 
   });
 }
 
-/** Clean up pending file and lock — used on failure to not lose the prompt */
+/** Walk up process tree to find the TTY of the ancestor claude process */
+function findParentTty(): string | null {
+  try {
+    let pid = process.ppid;
+    for (let i = 0; i < 5 && pid > 1; i++) {
+      const tty = execSync(`ps -o tty= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      if (tty && tty !== '??' && tty !== '') {
+        return `/dev/${tty}`;
+      }
+      // Move up to parent
+      const ppid = execSync(`ps -o ppid= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      pid = parseInt(ppid, 10);
+      if (isNaN(pid)) break;
+    }
+  } catch {}
+  return null;
+}
+
+/** Extract flags from the parent claude process args (e.g. --dangerously-skip-permissions) */
+function findParentFlags(): string[] {
+  const flags: string[] = [];
+  try {
+    let pid = process.ppid;
+    for (let i = 0; i < 5 && pid > 1; i++) {
+      const args = execSync(`ps -o args= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      if (args.includes('claude')) {
+        // Extract known persistent flags
+        for (const flag of ['--dangerously-skip-permissions', '--verbose', '--debug']) {
+          if (args.includes(flag)) flags.push(flag);
+        }
+        break;
+      }
+      const ppid = execSync(`ps -o ppid= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      pid = parseInt(ppid, 10);
+      if (isNaN(pid)) break;
+    }
+  } catch {}
+  return flags;
+}
+
+/** Clean up pending files and lock — used on failure to not lose the prompt */
 function failSafe() {
   try { unlinkSync(PENDING_FILE); } catch {}
   try { unlinkSync(SESSION_FILE); } catch {}
+  try { unlinkSync(TTY_FILE); } catch {}
+  try { unlinkSync(FLAGS_FILE); } catch {}
   try { unlinkSync(LOCK_FILE); } catch {}
 }
 
 export async function run(): Promise<void> {
   const config = loadConfig();
-  const log = (msg: string) => process.stderr.write(`[context-saver] ${msg}\n`);
+  const log = (msg: string) => process.stderr.write(`[compact-by-parts] ${msg}\n`);
 
   // 1. Read hook input
   const input = await readStdin();
@@ -99,9 +144,22 @@ export async function run(): Promise<void> {
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(LOCK_FILE, String(process.pid));
 
-  // 8. Save user's prompt and session ID to pending files
+  // 8. Save user's prompt, session ID, TTY, and flags to pending files
   writeFileSync(PENDING_FILE, userPrompt);
   writeFileSync(SESSION_FILE, session.sessionId);
+
+  const tty = findParentTty();
+  if (tty) {
+    writeFileSync(TTY_FILE, tty);
+    log(`TTY: ${tty}`);
+  }
+
+  const flags = findParentFlags();
+  if (flags.length > 0) {
+    writeFileSync(FLAGS_FILE, flags.join('\n'));
+    log(`Flags: ${flags.join(' ')}`);
+  }
+
   log(`Saved prompt (${userPrompt.length} chars) and session ${session.sessionId.slice(0, 8)}...`);
 
   const startTime = Date.now();
@@ -176,8 +234,8 @@ export async function run(): Promise<void> {
     // 14. Release lock
     try { unlinkSync(LOCK_FILE); } catch {}
 
-    // 15. Exit 2 — block the prompt, wrapper will restart claude with saved prompt
-    log('Exiting with code 2 — wrapper will resume with saved prompt');
+    // 15. Exit 2 — block the prompt, daemon will resume claude in the same terminal tab
+    log('Exiting with code 2 — daemon will resume session with saved prompt');
     process.exit(2);
 
   } catch (err: any) {

@@ -1,10 +1,10 @@
 {
-  "name": "context-saver",
+  "name": "compact-by-parts",
   "version": "0.1.0",
   "description": "Pre-compact context compression hook for Claude Code — preserves important context before auto-compact destroys it",
   "type": "module",
   "bin": {
-    "context-saver": "./bin/context-saver.js"
+    "compact-by-parts": "./bin/compact-by-parts.js"
   },
   "scripts": {
     "build": "node --experimental-strip-types --experimental-transform-types src/build.ts",
