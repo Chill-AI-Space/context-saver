@@ -38,31 +38,32 @@ export function writeCompressionLog(log: CompressionLog, config: Config): string
 }
 
 /** Print summary to stderr (visible to user in hook) */
-export function printSummary(log: CompressionLog): void {
+export function printSummary(log: CompressionLog, elapsedMs: number): void {
+  const savedTokens = Math.ceil((log.totalOriginalChars - log.totalCompressedChars) / 4);
   const w = process.stderr.write.bind(process.stderr);
-  w('\n');
-  w('╔══════════════════════════════════════════════════════╗\n');
-  w('║            context-saver: compression done           ║\n');
-  w('╠══════════════════════════════════════════════════════╣\n');
-  w(`║ Session: ${log.sessionId.slice(0, 8)}...                            ║\n`);
-  w(`║ Context: ${log.contextBefore.percent.toFixed(1)}% → ~${log.contextAfter.estimatedPercent.toFixed(1)}%                           ║\n`);
-  w(`║ Chunks compressed: ${log.chunksProcessed}                              ║\n`);
-  w(`║ Size reduction: ${log.totalReductionPercent}                             ║\n`);
-  w('╠══════════════════════════════════════════════════════╣\n');
 
-  for (const chunk of log.chunks.slice(0, 5)) {
-    const sizeStr = `${(chunk.originalSize / 1024).toFixed(0)}KB → ${(chunk.compressedSize / 1024).toFixed(0)}KB`;
-    w(`║ Line ${chunk.lineIndex}: ${chunk.role} ${sizeStr.padEnd(20)} -${chunk.reductionPercent} ║\n`);
-  }
-  if (log.chunks.length > 5) {
-    w(`║ ... and ${log.chunks.length - 5} more chunks                           ║\n`);
+  w('\n');
+  w('  ✓  COMPRESSION COMPLETE — context preserved\n');
+  w('\n');
+  w(`  Context: ${log.contextBefore.percent.toFixed(1)}% → ~${log.contextAfter.estimatedPercent.toFixed(1)}% (freed ~${savedTokens.toLocaleString()} tokens)\n`);
+  w(`  Chunks:  ${log.chunksProcessed} compressed, ${log.totalReductionPercent} reduction\n`);
+  w(`  Time:    ${(elapsedMs / 1000).toFixed(1)}s\n`);
+
+  if (log.chunks.length <= 5) {
+    for (const chunk of log.chunks) {
+      w(`           ${chunk.role} line ${chunk.lineIndex}: ${(chunk.originalSize / 1024).toFixed(0)}KB → ${(chunk.compressedSize / 1024).toFixed(0)}KB (-${chunk.reductionPercent})\n`);
+    }
+  } else {
+    for (const chunk of log.chunks.slice(0, 3)) {
+      w(`           ${chunk.role} line ${chunk.lineIndex}: ${(chunk.originalSize / 1024).toFixed(0)}KB → ${(chunk.compressedSize / 1024).toFixed(0)}KB (-${chunk.reductionPercent})\n`);
+    }
+    w(`           ... and ${log.chunks.length - 3} more\n`);
   }
 
-  w('╠══════════════════════════════════════════════════════╣\n');
-  w(`║ Backup: ${log.backupPath.split('/').pop()?.slice(0, 40)}  ║\n`);
-  w('╚══════════════════════════════════════════════════════╝\n');
+  if (log.backupPath) {
+    w(`  Backup:  ${log.backupPath.split('/').pop()}\n`);
+  }
   w('\n');
-  w(`Resume your session with:\n`);
-  w(`  claude -r ${log.sessionId}\n`);
+  w('  Resuming session with your saved prompt...\n');
   w('\n');
 }

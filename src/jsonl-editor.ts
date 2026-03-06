@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, renameSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import type { Config } from './config.ts';
 import type { JsonlMessage } from './context-analyzer.ts';
@@ -55,5 +55,8 @@ export function applyCompression(
     }
   }
 
-  writeFileSync(jsonlPath, outputLines.join('\n') + '\n');
+  // Atomic write: write to tmp file, then rename
+  const tmpPath = jsonlPath + '.tmp';
+  writeFileSync(tmpPath, outputLines.join('\n') + '\n');
+  renameSync(tmpPath, jsonlPath);
 }

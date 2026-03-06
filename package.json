@@ -8,7 +8,8 @@
   },
   "scripts": {
     "build": "node --experimental-strip-types --experimental-transform-types src/build.ts",
-    "test": "node --experimental-strip-types --experimental-transform-types src/test-analyze.ts"
+    "test": "node --experimental-strip-types --experimental-transform-types src/test-analyze.ts",
+    "test:e2e": "node --experimental-strip-types --experimental-transform-types test/e2e.ts"
   },
   "keywords": ["claude-code", "context", "compression", "hook"],
   "license": "MIT"

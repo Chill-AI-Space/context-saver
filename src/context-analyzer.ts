@@ -164,7 +164,7 @@ export function analyzeSession(jsonlPath: string, config: Config): AnalysisResul
     const text = getContentString(msg.content);
     // Truncate to reasonable size for Gemini prompt
     return {
-      content: text.slice(0, 2000),
+      content: text.slice(0, config.maxUserMessageChars),
       weight,
     };
   }).filter(Boolean) as { content: string; weight: number }[];

@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { findCurrentSession } from './session-finder.ts';
 import { analyzeSession } from './context-analyzer.ts';
 import { compressChunks } from './compressor.ts';
@@ -5,6 +6,12 @@ import { backupJsonl, applyCompression } from './jsonl-editor.ts';
 import { writeCompressionLog, printSummary } from './logger.ts';
 import type { CompressionLog } from './logger.ts';
 import { loadConfig } from './config.ts';
+
+const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
+const CONFIG_DIR = `${HOME}/.config/context-saver`;
+const PENDING_FILE = `${CONFIG_DIR}/pending-prompt.txt`;
+const SESSION_FILE = `${CONFIG_DIR}/pending-session.txt`;
+const LOCK_FILE = `${CONFIG_DIR}/compressing.lock`;
 
 /** Read hook input from stdin */
 async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: string }> {
@@ -26,6 +33,13 @@ async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: 
   });
 }
 
+/** Clean up pending file and lock — used on failure to not lose the prompt */
+function failSafe() {
+  try { unlinkSync(PENDING_FILE); } catch {}
+  try { unlinkSync(SESSION_FILE); } catch {}
+  try { unlinkSync(LOCK_FILE); } catch {}
+}
+
 export async function run(): Promise<void> {
   const config = loadConfig();
   const log = (msg: string) => process.stderr.write(`[context-saver] ${msg}\n`);
@@ -33,6 +47,7 @@ export async function run(): Promise<void> {
   // 1. Read hook input
   const input = await readStdin();
   const cwd = input.cwd || process.cwd();
+  const userPrompt = input.prompt || '';
 
   // 2. Find current session JSONL
   const session = findCurrentSession(cwd);
@@ -52,89 +67,124 @@ export async function run(): Promise<void> {
     process.exit(0);
   }
 
-  log(`ABOVE THRESHOLD! ${analysis.fatChunks.length} fat chunks found`);
-
   if (analysis.fatChunks.length === 0) {
-    log('No fat chunks to compress, passing through');
+    log('Above threshold but no fat chunks to compress, passing through');
     process.exit(0);
   }
 
-  // 5. Log what we're about to compress
-  log(`Recent user questions for relevance:`);
-  for (const q of analysis.recentUserMessages) {
-    log(`  [${q.weight}] ${q.content.slice(0, 100)}...`);
+  // 5. Check lock — if already compressing, pass through
+  if (existsSync(LOCK_FILE)) {
+    log('Compression already in progress (lock exists), passing through');
+    process.exit(0);
   }
 
-  // 6. Backup original
-  let backupPath = '';
-  if (config.backupEnabled) {
-    backupPath = backupJsonl(session.jsonlPath, config);
-    log(`Backup: ${backupPath}`);
-  }
+  // 6. Estimate time & show warning banner
+  const totalFatChars = analysis.fatChunks.reduce((s, c) => s + c.contentSize, 0);
+  const batches = Math.ceil(analysis.fatChunks.length / config.maxConcurrentCompressions);
+  const estimatedSeconds = batches * (totalFatChars > 200000 ? 15 : totalFatChars > 50000 ? 8 : 4);
 
-  // 7. Compress fat chunks via Gemini
-  log(`Compressing ${analysis.fatChunks.length} chunks via ${config.geminiModel}...`);
-  const results = await compressChunks(
-    analysis.fatChunks,
-    analysis.recentUserMessages,
-    config,
-  );
+  const w = process.stderr.write.bind(process.stderr);
+  w('\n');
+  w('  ⚠  CONTEXT LIMIT APPROACHING — RISK OF CONTEXT LOSS\n');
+  w('\n');
+  w(`  Context usage: ${analysis.currentTokens.toLocaleString()} / ${config.maxContextTokens.toLocaleString()} tokens (${analysis.contextPercent.toFixed(1)}%)\n`);
+  w(`  Threshold:     ${config.contextThresholdPercent}%\n`);
+  w('\n');
+  w(`  Claude's auto-compact would destroy important context.\n`);
+  w(`  Compressing ${analysis.fatChunks.length} chunks (${(totalFatChars / 1024).toFixed(0)} KB) via ${config.geminiModel}...\n`);
+  w(`  Estimated time: ~${estimatedSeconds}s. Your prompt is saved and will be replayed.\n`);
+  w('\n');
 
-  // 8. Apply compression to JSONL
-  const compressedChunks = results.map(r => ({
-    lineIndex: r.lineIndex,
-    compressedContent: r.compressedContent,
-  }));
-  applyCompression(session.jsonlPath, analysis.messages, compressedChunks);
+  // 7. Acquire lock
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  writeFileSync(LOCK_FILE, String(process.pid));
 
-  // 9. Calculate results
-  const totalOriginal = results.reduce((s, r) => s + r.originalSize, 0);
-  const totalCompressed = results.reduce((s, r) => s + r.compressedSize, 0);
-  const reductionPercent = ((1 - totalCompressed / totalOriginal) * 100).toFixed(1) + '%';
+  // 8. Save user's prompt and session ID to pending files
+  writeFileSync(PENDING_FILE, userPrompt);
+  writeFileSync(SESSION_FILE, session.sessionId);
+  log(`Saved prompt (${userPrompt.length} chars) and session ${session.sessionId.slice(0, 8)}...`);
 
-  // Estimate new context tokens (rough: subtract saved chars / 4)
-  const savedChars = totalOriginal - totalCompressed;
-  const savedTokens = Math.ceil(savedChars / 4);
-  const estimatedNewTokens = Math.max(0, analysis.currentTokens - savedTokens);
-  const estimatedNewPercent = (estimatedNewTokens / config.maxContextTokens) * 100;
+  const startTime = Date.now();
+  try {
+    // 9. Backup original
+    let backupPath = '';
+    if (config.backupEnabled) {
+      backupPath = backupJsonl(session.jsonlPath, config);
+      log(`Backup: ${backupPath}`);
+    }
 
-  // 10. Write log
-  const compressionLog: CompressionLog = {
-    sessionId: session.sessionId,
-    timestamp: new Date().toISOString(),
-    jsonlPath: session.jsonlPath,
-    backupPath,
-    contextBefore: {
-      tokens: analysis.currentTokens,
-      percent: analysis.contextPercent,
-    },
-    contextAfter: {
-      estimatedTokens: estimatedNewTokens,
-      estimatedPercent: estimatedNewPercent,
-    },
-    totalOriginalChars: totalOriginal,
-    totalCompressedChars: totalCompressed,
-    totalReductionPercent: reductionPercent,
-    chunksProcessed: results.length,
-    chunks: results.map(r => ({
+    // 10. Compress fat chunks via Gemini
+    log(`Compressing ${analysis.fatChunks.length} chunks via ${config.geminiModel}...`);
+    const results = await compressChunks(
+      analysis.fatChunks,
+      analysis.recentUserMessages,
+      config,
+    );
+
+    // 11. Apply compression to JSONL (atomic write)
+    const compressedChunks = results.map(r => ({
       lineIndex: r.lineIndex,
-      type: r.type,
-      role: r.role,
-      originalSize: r.originalSize,
-      compressedSize: r.compressedSize,
-      reductionPercent: ((1 - r.compressedSize / r.originalSize) * 100).toFixed(1) + '%',
-      originalPreview: r.originalPreview,
-      compressedPreview: r.compressedPreview,
-    })),
-    recentUserQuestions: analysis.recentUserMessages.map(m => m.content.slice(0, 500)),
-  };
+      compressedContent: r.compressedContent,
+    }));
+    applyCompression(session.jsonlPath, analysis.messages, compressedChunks);
 
-  const logPath = writeCompressionLog(compressionLog, config);
-  log(`Log written: ${logPath}`);
+    // 12. Calculate results
+    const totalOriginal = results.reduce((s, r) => s + r.originalSize, 0);
+    const totalCompressed = results.reduce((s, r) => s + r.compressedSize, 0);
+    const reductionPercent = ((1 - totalCompressed / totalOriginal) * 100).toFixed(1) + '%';
 
-  // 11. Print summary and pass through
-  printSummary(compressionLog);
+    const savedChars = totalOriginal - totalCompressed;
+    const savedTokens = Math.ceil(savedChars / 4);
+    const estimatedNewTokens = Math.max(0, analysis.currentTokens - savedTokens);
+    const estimatedNewPercent = (estimatedNewTokens / config.maxContextTokens) * 100;
 
-  // Exit 0 = pass through, let the prompt continue normally
-  process.exit(0);
+    // 13. Write log
+    const compressionLog: CompressionLog = {
+      sessionId: session.sessionId,
+      timestamp: new Date().toISOString(),
+      jsonlPath: session.jsonlPath,
+      backupPath,
+      contextBefore: {
+        tokens: analysis.currentTokens,
+        percent: analysis.contextPercent,
+      },
+      contextAfter: {
+        estimatedTokens: estimatedNewTokens,
+        estimatedPercent: estimatedNewPercent,
+      },
+      totalOriginalChars: totalOriginal,
+      totalCompressedChars: totalCompressed,
+      totalReductionPercent: reductionPercent,
+      chunksProcessed: results.length,
+      chunks: results.map(r => ({
+        lineIndex: r.lineIndex,
+        type: r.type,
+        role: r.role,
+        originalSize: r.originalSize,
+        compressedSize: r.compressedSize,
+        reductionPercent: ((1 - r.compressedSize / r.originalSize) * 100).toFixed(1) + '%',
+        originalPreview: r.originalPreview,
+        compressedPreview: r.compressedPreview,
+      })),
+      recentUserQuestions: analysis.recentUserMessages.map(m => m.content.slice(0, 500)),
+    };
+
+    const logPath = writeCompressionLog(compressionLog, config);
+    log(`Log written: ${logPath}`);
+    printSummary(compressionLog, Date.now() - startTime);
+
+    // 14. Release lock
+    try { unlinkSync(LOCK_FILE); } catch {}
+
+    // 15. Exit 2 — block the prompt, wrapper will restart claude with saved prompt
+    log('Exiting with code 2 — wrapper will resume with saved prompt');
+    process.exit(2);
+
+  } catch (err: any) {
+    // Compression failed — fail-safe: delete pending file, release lock, pass through
+    log(`ERROR: ${err.message}`);
+    log('Fail-safe: removing pending file, passing through');
+    failSafe();
+    process.exit(0);
+  }
 }

@@ -82,7 +82,7 @@ ${relevanceContext}
 - Target size: ~${targetSize.toLocaleString()} chars (${Math.round(config.targetCompressionRatio * 100)}% of original)
 
 ---
-${contentStr.slice(0, 100000)}${contentStr.length > 100000 ? '\n\n[...truncated for compression prompt, ' + (contentStr.length - 100000).toLocaleString() + ' more chars...]' : ''}
+${contentStr.slice(0, config.maxChunkCharsForPrompt)}${contentStr.length > config.maxChunkCharsForPrompt ? '\n\n[...truncated for compression prompt, ' + (contentStr.length - config.maxChunkCharsForPrompt).toLocaleString() + ' more chars...]' : ''}
 ---
 
 ## Instructions:
@@ -101,8 +101,8 @@ async function callGemini(
   prompt: string,
   config: Config,
   apiConfig: ReturnType<typeof getApiConfig>,
-  retries = 2,
 ): Promise<string> {
+  const retries = config.geminiRetries;
   const model = config.geminiModel;
   let url: string;
   let headers: Record<string, string>;
@@ -122,8 +122,8 @@ async function callGemini(
   const body = JSON.stringify({
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.1,
-      maxOutputTokens: 8192,
+      temperature: config.geminiTemperature,
+      maxOutputTokens: config.geminiMaxOutputTokens,
     },
   });
 
@@ -131,7 +131,7 @@ async function callGemini(
     const res = await fetch(url, { method: 'POST', headers, body });
 
     if (res.status === 429 && attempt < retries) {
-      const delay = (attempt + 1) * 5000;
+      const delay = (attempt + 1) * config.geminiRetryDelayMs;
       process.stderr.write(`[context-saver] Rate limited, retrying in ${delay / 1000}s...\n`);
       await new Promise(r => setTimeout(r, delay));
       continue;
