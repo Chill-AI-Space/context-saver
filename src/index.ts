@@ -132,9 +132,9 @@ export async function run(): Promise<void> {
   const logPath = writeCompressionLog(compressionLog, config);
   log(`Log written: ${logPath}`);
 
-  // 11. Print summary and block
+  // 11. Print summary and pass through
   printSummary(compressionLog);
 
-  // Exit 2 = block the message, user must resume
-  process.exit(2);
+  // Exit 0 = pass through, let the prompt continue normally
+  process.exit(0);
 }
