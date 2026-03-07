@@ -109,10 +109,15 @@ if (maxIdx >= 0) {
   const orig = typeof obj.message.content === 'string'
     ? obj.message.content
     : obj.message.content.map(b => b.text || '').join('');
-  // Replace with compressed version
-  obj.message.content = '[compressed] ' + orig.slice(0, Math.floor(orig.length / 2));
+  const compressed = '[compressed] ' + orig.slice(0, Math.floor(orig.length / 2));
+  // Preserve content type: array stays array, string stays string
+  if (Array.isArray(obj.message.content)) {
+    obj.message.content = [{ type: 'text', text: compressed }];
+  } else {
+    obj.message.content = compressed;
+  }
   lines[maxIdx] = JSON.stringify(obj);
-  console.log('Modified line ' + maxIdx + ': ' + maxLen + ' → ' + obj.message.content.length + ' chars');
+  console.log('Modified line ' + maxIdx + ': ' + maxLen + ' → ' + compressed.length + ' chars');
 }
 
 // Atomic write
