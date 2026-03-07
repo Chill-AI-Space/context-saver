@@ -55,7 +55,7 @@ function getApiConfig(): { type: 'vertex'; token: string; project: string } | { 
   );
 }
 
-/** Build the compression prompt with weighted relevance context */
+/** Build the compression prompt from template with {{macro}} expansion */
 function buildPrompt(
   chunk: JsonlMessage,
   recentUserMessages: { content: string; weight: number }[],
@@ -63,37 +63,27 @@ function buildPrompt(
 ): string {
   const contentStr = getContentString(chunk.content);
   const role = chunk.role || chunk.type;
+  const targetSize = Math.round(contentStr.length * config.targetCompressionRatio);
 
   const relevanceContext = recentUserMessages
     .map(m => `[weight ${m.weight}] ${m.content}`)
     .join('\n\n');
 
-  const targetSize = Math.round(contentStr.length * config.targetCompressionRatio);
+  const truncatedContent = contentStr.slice(0, config.maxChunkCharsForPrompt)
+    + (contentStr.length > config.maxChunkCharsForPrompt
+      ? `\n\n[...truncated, ${(contentStr.length - config.maxChunkCharsForPrompt).toLocaleString()} more chars...]`
+      : '');
 
-  return `You are compressing a conversation chunk from a Claude Code coding session.
-The goal is to reduce size while preserving information relevant to the user's recent questions.
+  const macros: Record<string, string> = {
+    recentQuestions: relevanceContext,
+    role,
+    originalSize: contentStr.length.toLocaleString(),
+    targetSize: targetSize.toLocaleString(),
+    targetPercent: String(Math.round(config.targetCompressionRatio * 100)),
+    content: truncatedContent,
+  };
 
-## Recent user questions (weighted by recency — higher weight = more important):
-${relevanceContext}
-
-## Chunk to compress
-- Type: ${role}
-- Original size: ${contentStr.length.toLocaleString()} chars
-- Target size: ~${targetSize.toLocaleString()} chars (${Math.round(config.targetCompressionRatio * 100)}% of original)
-
----
-${contentStr.slice(0, config.maxChunkCharsForPrompt)}${contentStr.length > config.maxChunkCharsForPrompt ? '\n\n[...truncated for compression prompt, ' + (contentStr.length - config.maxChunkCharsForPrompt).toLocaleString() + ' more chars...]' : ''}
----
-
-## Instructions:
-- Preserve ALL information that could be relevant to the weighted questions above
-- Keep: file paths, error messages, code snippets with line numbers, architectural decisions, key data points, variable/function names
-- Remove: verbose logs, repeated patterns, boilerplate HTML/DOM, base64 data, full file dumps (keep only relevant sections)
-- Remove: long tool outputs where only the conclusion matters
-- If content is a screenshot/image description, keep only key visual elements
-- Format as concise markdown
-- Prefix with: [compressed from ${contentStr.length.toLocaleString()} chars]
-- Do NOT add commentary about the compression process itself`;
+  return config.compressionPrompt.replace(/\{\{(\w+)\}\}/g, (_, key) => macros[key] ?? `{{${key}}}`);
 }
 
 /** Call Gemini via Vertex AI or direct API, with retry */

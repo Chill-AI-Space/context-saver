@@ -142,18 +142,28 @@ export function analyzeSession(jsonlPath: string, config: Config): AnalysisResul
 
   const contextPercent = (currentTokens / config.maxContextTokens) * 100;
 
-  // Find fat chunks (excluding last N messages)
+  // Find compressible chunks (excluding last N messages, tool_use-only, tiny)
   const skipAfterIndex = messages.length - config.skipLastNMessages;
-  const fatChunks = messages
+  const compressible = messages
     .filter(m => {
       if (m.contentSize < config.minChunkSizeChars) return false;
       if (m.lineIndex >= skipAfterIndex) return false;
       if (m.type !== 'user' && m.type !== 'assistant') return false;
-      // Skip messages where content is only tool_use blocks — can't compress these
       if (Array.isArray(m.content) && m.content.every((b: any) => b.type === 'tool_use')) return false;
       return true;
     })
     .sort((a, b) => b.contentSize - a.contentSize);
+
+  // Select top N% by cumulative size (largest first)
+  const totalCompressibleSize = compressible.reduce((s, m) => s + m.contentSize, 0);
+  const targetSize = totalCompressibleSize * (config.chunkSelectionPercent / 100);
+  let cumulative = 0;
+  const fatChunks: JsonlMessage[] = [];
+  for (const chunk of compressible) {
+    if (cumulative >= targetSize) break;
+    fatChunks.push(chunk);
+    cumulative += chunk.contentSize;
+  }
 
   // Extract recent user messages with weights
   const userMessages = messages
