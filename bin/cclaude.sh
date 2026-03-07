@@ -12,6 +12,15 @@ WRAPPER_FILE="$CONFIG_DIR/pending-wrapper.txt"
 # Tell the hook we're running through the wrapper (so daemon doesn't interfere)
 export COMPACT_BY_PARTS_WRAPPER=1
 
+# Trigger auto-compact earlier (50% of effective window ≈ 90K tokens)
+# This is configurable via ~/.config/compact-by-parts/config.json (autoCompactPercent)
+if [ -f "$CONFIG_DIR/config.json" ]; then
+  PCT=$(node -e "try{const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8'));console.log(c.autoCompactPercent||50)}catch{console.log(50)}" 2>/dev/null)
+else
+  PCT=50
+fi
+export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-$PCT}"
+
 # Extract persistent flags from original args (e.g. --dangerously-skip-permissions)
 PERSIST_FLAGS=()
 for arg in "$@"; do

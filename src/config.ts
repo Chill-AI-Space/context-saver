@@ -27,6 +27,7 @@ export interface Config {
   maxConcurrentCompressions: number;
 
   // Storage settings
+  autoCompactPercent: number;
   cooldownMinutes: number;
   backupEnabled: boolean;
   logsDir: string;
@@ -102,6 +103,9 @@ export const DEFAULT_CONFIG: Config = {
   geminiRetryDelayMs: 5000,
   // Max parallel Gemini calls (Flash is cheap — go fast)
   maxConcurrentCompressions: 20,
+
+  // Auto-compact threshold override (% of effective window, 50 = ~90K tokens)
+  autoCompactPercent: 50,
 
   // Cooldown after compression (prevents re-triggering while metadata is stale)
   cooldownMinutes: 2,

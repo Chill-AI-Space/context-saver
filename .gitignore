@@ -3,3 +3,5 @@ logs/
 backups/
 *.db
 .DS_Store
+node_modules/
+analysis/

@@ -76,37 +76,61 @@ cmd_install() {
   # Create config directory
   mkdir -p "$CONFIG_DIR"
 
-  # Register hook in settings.json
-  info "Registering hook in settings.json..."
+  # Register hooks in settings.json
+  info "Registering hooks in settings.json..."
   if [ ! -f "$SETTINGS" ]; then
     echo '{}' > "$SETTINGS"
   fi
 
-  if grep -q "compact-by-parts" "$SETTINGS" 2>/dev/null; then
-    ok "Hook already registered"
-  else
-    # Use node to safely modify JSON
-    node -e "
+  NODE_CMD="node --experimental-strip-types"
+  node -e "
 const fs = require('fs');
 const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
-
 if (!settings.hooks) settings.hooks = {};
-if (!settings.hooks.UserPromptSubmit) settings.hooks.UserPromptSubmit = [{ hooks: [] }];
 
-const hooks = settings.hooks.UserPromptSubmit[0].hooks;
-const exists = hooks.some(h => h.command?.includes('compact-by-parts'));
-if (!exists) {
-  hooks.push({
-    type: 'command',
-    command: '${HOOK_CMD}',
-    timeout: 120000
-  });
+function ensureHook(event, command, timeout) {
+  if (!settings.hooks[event]) settings.hooks[event] = [{ hooks: [] }];
+  const hooks = settings.hooks[event][0].hooks;
+  // Remove old compact-by-parts hooks for this event
+  settings.hooks[event][0].hooks = hooks.filter(h => !h.command?.includes('compact-by-parts'));
+  settings.hooks[event][0].hooks.push({ type: 'command', command, timeout });
 }
+
+const repo = '${REPO_DIR}';
+const node = '${NODE_CMD}';
+
+// PostToolUse: extract artifacts (fast, no LLM)
+ensureHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000);
+
+// PreCompact: inject preservation instructions
+ensureHook('PreCompact', node + ' ' + repo + '/src/precompact-hook.ts', 10000);
+
+// SessionEnd: mark session ended (24h TTL)
+ensureHook('SessionEnd', node + ' ' + repo + '/src/session-end-hook.ts', 5000);
 
 fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
 "
-    ok "Hook registered"
-  fi
+  ok "Hooks registered (PostToolUse, PreCompact, SessionEnd)"
+
+  # Register MCP server for artifacts
+  info "Registering artifacts MCP server..."
+  CLAUDE_JSON="$HOME/.claude.json"
+  node -e "
+const fs = require('fs');
+let config = {};
+try { config = JSON.parse(fs.readFileSync('$CLAUDE_JSON', 'utf-8')); } catch {}
+if (!config.mcpServers) config.mcpServers = {};
+
+config.mcpServers['compact-by-parts-artifacts'] = {
+  type: 'stdio',
+  command: 'node',
+  args: ['--experimental-strip-types', '${REPO_DIR}/src/mcp-server/server.ts'],
+  env: {}
+};
+
+fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
+"
+  ok "MCP server registered in ~/.claude.json"
 
   # Set up shell alias
   info "Setting up shell alias..."

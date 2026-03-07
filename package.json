@@ -11,6 +11,15 @@
     "test": "node --experimental-strip-types --experimental-transform-types src/test-analyze.ts",
     "test:e2e": "node --experimental-strip-types --experimental-transform-types test/e2e.ts"
   },
-  "keywords": ["claude-code", "context", "compression", "hook"],
-  "license": "MIT"
+  "keywords": [
+    "claude-code",
+    "context",
+    "compression",
+    "hook"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "zod": "^4.3.6"
+  }
 }

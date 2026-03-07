@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Compact by Parts v3 — Architecture & Strategy</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --bg2: #161b22;
+    --bg3: #21262d;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text2: #8b949e;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --purple: #bc8cff;
+    --orange: #f0883e;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 0;
+  }
+  .container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 40px 24px;
+  }
+  h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    margin-bottom: 8px;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+  }
+  h1 small {
+    display: block;
+    font-size: 0.9rem;
+    font-weight: 400;
+    color: var(--text2);
+    margin-top: 4px;
+  }
+  h2 {
+    font-size: 1.5rem;
+    font-weight: 600;
+    margin-top: 48px;
+    margin-bottom: 16px;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  h3 {
+    font-size: 1.15rem;
+    font-weight: 600;
+    margin-top: 32px;
+    margin-bottom: 12px;
+    color: var(--accent);
+  }
+  h4 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-top: 20px;
+    margin-bottom: 8px;
+    color: var(--text);
+  }
+  p { margin-bottom: 16px; color: var(--text); }
+  strong { color: var(--text); font-weight: 600; }
+  em { color: var(--text2); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+    font-size: 0.88em;
+    background: var(--bg3);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--orange);
+  }
+  pre {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    overflow-x: auto;
+    margin-bottom: 16px;
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+  pre code {
+    background: none;
+    padding: 0;
+    color: var(--text);
+  }
+  ul, ol { margin-bottom: 16px; padding-left: 24px; }
+  li { margin-bottom: 6px; }
+  li code { font-size: 0.85em; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 24px;
+    font-size: 0.9rem;
+  }
+  th {
+    background: var(--bg3);
+    padding: 10px 14px;
+    text-align: left;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  td {
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  tr:nth-child(even) td { background: var(--bg2); }
+  .callout {
+    background: var(--bg2);
+    border-left: 4px solid var(--accent);
+    padding: 16px 20px;
+    margin: 20px 0;
+    border-radius: 0 8px 8px 0;
+  }
+  .callout.warn { border-left-color: var(--yellow); }
+  .callout.success { border-left-color: var(--green); }
+  .callout.danger { border-left-color: var(--red); }
+  .callout strong { display: block; margin-bottom: 4px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 12px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .badge.green { background: rgba(63,185,80,0.15); color: var(--green); }
+  .badge.yellow { background: rgba(210,153,34,0.15); color: var(--yellow); }
+  .badge.red { background: rgba(248,81,73,0.15); color: var(--red); }
+  .badge.blue { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .strategy-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    margin: 16px 0;
+  }
+  .strategy-card h3 { margin-top: 0; }
+  .strategy-card .meta {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .pros-cons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .pros-cons > div { font-size: 0.9rem; }
+  .pros-cons .label {
+    font-weight: 600;
+    margin-bottom: 6px;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .pros-cons .label.good { color: var(--green); }
+  .pros-cons .label.bad { color: var(--red); }
+  .diagram {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px;
+    margin: 16px 0;
+    font-family: monospace;
+    font-size: 0.85rem;
+    line-height: 1.6;
+    white-space: pre;
+    overflow-x: auto;
+    color: var(--text2);
+  }
+  .diagram .highlight { color: var(--green); font-weight: 600; }
+  .diagram .accent { color: var(--accent); }
+  .diagram .warn { color: var(--yellow); }
+  .toc {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 24px;
+    margin: 24px 0;
+  }
+  .toc h4 { margin-top: 0; color: var(--text2); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 1px; }
+  .toc ul { list-style: none; padding: 0; margin: 0; }
+  .toc li { margin-bottom: 4px; }
+  .toc a { color: var(--accent); font-size: 0.95rem; }
+  @media (max-width: 640px) {
+    .pros-cons { grid-template-columns: 1fr; }
+    h1 { font-size: 1.5rem; }
+    h2 { font-size: 1.25rem; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>Compact by Parts v3
+<small>Architecture, strategy, and implementation plan</small>
+</h1>
+
+<div class="toc">
+<h4>Contents</h4>
+<ul>
+<li><a href="#problem">Problem Statement</a></li>
+<li><a href="#internals">Claude CLI Internals</a></li>
+<li><a href="#env-vars">Environment Variables</a></li>
+<li><a href="#hooks">Hook System</a></li>
+<li><a href="#strategies">Strategy Options</a></li>
+<li><a href="#comparison">Comparison Matrix</a></li>
+<li><a href="#plan">Implementation Plan</a></li>
+</ul>
+</div>
+
+<!-- ─── PROBLEM ─── -->
+<h2 id="problem">Problem Statement</h2>
+
+<p>compact-by-parts v2 compresses old conversation chunks via Gemini, writes the compressed JSONL, kills Claude, and resumes. This approach has <strong>two fatal flaws</strong>:</p>
+
+<div class="callout danger">
+<strong>1. Crash on resume</strong>
+Claude CLI's TUI crashes with <code>_.reduce is not a function</code> when re-rendering MCP tool results after resume. The function <code>b_T</code> expects content as null/string/array but gets something unexpected during the TUI's conversation history rendering.
+</div>
+
+<div class="callout danger">
+<strong>2. Compression gets overwritten</strong>
+Claude operates entirely in-memory. The JSONL is an append-only log that Claude never re-reads mid-session. On resume, Claude reconstructs messages from internal state and may revert our changes.
+</div>
+
+<div class="callout">
+<strong>Root cause</strong>
+We're fighting against Claude's architecture instead of working with it. Modifying the JSONL while Claude runs is pointless; killing Claude to force a re-read triggers rendering bugs.
+</div>
+
+<!-- ─── INTERNALS ─── -->
+<h2 id="internals">Claude CLI Internals</h2>
+<p><em>Reverse-engineered from Claude CLI v2.1.71 (Bun-compiled JavaScript)</em></p>
+
+<h3>Context Window Math</h3>
+
+<table>
+<tr><th>Parameter</th><th>Value</th><th>Notes</th></tr>
+<tr><td><code>maxContextTokens</code></td><td>200,000</td><td>Standard models</td></tr>
+<tr><td><code>outputBuffer</code></td><td>20,000</td><td>min(maxOutputTokens, 20000)</td></tr>
+<tr><td><code>effectiveWindow</code></td><td><strong>180,000</strong></td><td>maxContext - outputBuffer</td></tr>
+<tr><td><code>autoCompactThreshold</code></td><td><strong>167,000</strong></td><td>effectiveWindow - 13,000 (~92.8%)</td></tr>
+<tr><td><code>warningThreshold</code></td><td>160,000</td><td>effectiveWindow - 20,000</td></tr>
+<tr><td><code>blockingLimit</code></td><td>197,000</td><td>maxContext - 3,000</td></tr>
+</table>
+
+<p>System prompts and tool definitions are <strong>not subtracted</strong> from these numbers &mdash; they're already counted in the API's <code>input_tokens</code> response.</p>
+
+<h3>How Auto-Compact Works</h3>
+
+<div class="diagram"><span class="accent">After each assistant response</span>
+       |
+       v
+  Check: currentTokens >= threshold?
+       |
+       +-- No --> continue normally
+       |
+       +-- Yes:
+             1. <span class="warn">Fire PreCompact hooks</span> (stdout = extra instructions)
+             2. Generate summary via API (9-section prompt)
+             3. <span class="highlight">Append compact_boundary to JSONL</span>
+             4. <span class="highlight">Append summary message to JSONL</span>
+             5. Replace in-memory messages (boundary + summary + new)
+             6. Re-read up to 5 recently-touched files
+             7. Continue seamlessly -- no kill, no resume</div>
+
+<div class="callout success">
+<strong>Key insight</strong>
+Auto-compact operates <em>entirely in-memory</em>. No JSONL re-reading, no TUI re-rendering of old messages. That's why it never crashes.
+</div>
+
+<h3>Compact Boundary Format</h3>
+
+<h4>Boundary marker</h4>
+<pre><code>{
+  "parentUuid": null,
+  "logicalParentUuid": "&lt;last-msg-uuid&gt;",
+  "isSidechain": false,
+  "type": "system",
+  "subtype": "compact_boundary",
+  "content": "Conversation compacted",
+  "isMeta": false,
+  "timestamp": "2026-02-23T10:57:18.719Z",
+  "uuid": "&lt;new-random-uuid&gt;",
+  "level": "info",
+  "compactMetadata": {
+    "trigger": "auto",
+    "preTokens": 172870
+  }
+}</code></pre>
+
+<h4>Summary message (follows boundary)</h4>
+<pre><code>{
+  "parentUuid": "&lt;boundary-uuid&gt;",
+  "type": "user",
+  "message": {
+    "role": "user",
+    "content": "This session is being continued from a previous
+      conversation that ran out of context. The summary below
+      covers the earlier portion of the conversation.\n\n
+      &lt;summary content&gt;\n\n
+      If you need specific details from before compaction...
+      Continue the conversation from where it left off..."
+  },
+  "isVisibleInTranscriptOnly": true,
+  "isCompactSummary": true,
+  "uuid": "&lt;summary-uuid&gt;",
+  "timestamp": "2026-02-23T10:57:18.720Z"
+}</code></pre>
+
+<p><strong>UUID chain</strong>: <code>boundary.logicalParentUuid</code> &rarr; last message before compact. <code>summary.parentUuid</code> &rarr; boundary UUID. Next message continues the chain from summary UUID.</p>
+
+<p><strong>On resume</strong>: Claude finds the last <code>compact_boundary</code> and only loads messages from that point forward. Everything before is invisible to the API.</p>
+
+<h3>Summary Prompt (9 sections)</h3>
+
+<p>Claude's built-in compact asks for:</p>
+<ol>
+<li><strong>Primary Request and Intent</strong> &mdash; all explicit user requests</li>
+<li><strong>Key Technical Concepts</strong> &mdash; technologies, frameworks</li>
+<li><strong>Files and Code Sections</strong> &mdash; specific files, code snippets, why each matters</li>
+<li><strong>Errors and Fixes</strong> &mdash; all errors and resolutions</li>
+<li><strong>Problem Solving</strong> &mdash; problems solved, ongoing troubleshooting</li>
+<li><strong>All User Messages</strong> &mdash; every non-tool-result user message</li>
+<li><strong>Pending Tasks</strong> &mdash; explicitly pending work</li>
+<li><strong>Current Work</strong> &mdash; what was being worked on immediately before compact</li>
+<li><strong>Optional Next Step</strong> &mdash; with verbatim quotes</li>
+</ol>
+
+<p>For <strong>re-compaction</strong> (when compact fires again), a smarter prompt summarizes only the <em>recent</em> portion, keeping the earlier summary intact.</p>
+
+<h3>Multi-Compact Behavior</h3>
+<ul>
+<li>Can fire <strong>multiple times</strong> per session (observed: 9 times in one session)</li>
+<li><strong>No cooldown</strong> between compacts</li>
+<li>Re-compaction is context-aware &mdash; only summarizes new content since last compact</li>
+<li>Pre-compact token counts cluster around 167K&ndash;176K (near default threshold)</li>
+</ul>
+
+<!-- ─── ENV VARS ─── -->
+<h2 id="env-vars">Environment Variables</h2>
+
+<table>
+<tr><th>Variable</th><th>Type</th><th>Effect</th></tr>
+<tr><td><code>CLAUDE_AUTOCOMPACT_PCT_OVERRIDE</code></td><td>number (0-100)</td><td>Trigger auto-compact at N% of effective window. Can only trigger <strong>earlier</strong> than default.</td></tr>
+<tr><td><code>DISABLE_AUTO_COMPACT</code></td><td>boolean</td><td>Disable auto-compact entirely</td></tr>
+<tr><td><code>DISABLE_COMPACT</code></td><td>boolean</td><td>Disable both auto and manual compact</td></tr>
+</table>
+
+<h3>CLAUDE_AUTOCOMPACT_PCT_OVERRIDE Details</h3>
+
+<pre><code>// Exact logic from Claude CLI:
+threshold = Math.floor(effectiveWindow * (pct / 100));
+threshold = Math.min(threshold, defaultThreshold);  // Can only go LOWER</code></pre>
+
+<table>
+<tr><th>Override %</th><th>Threshold (tokens)</th><th>Fires at (% of 200K max)</th><th>Use case</th></tr>
+<tr><td>30%</td><td>54,000</td><td>~27%</td><td>Very aggressive</td></tr>
+<tr><td>40%</td><td>72,000</td><td>~36%</td><td>Aggressive</td></tr>
+<tr><td><strong>50%</strong></td><td><strong>90,000</strong></td><td><strong>~45%</strong></td><td><strong>Recommended</strong></td></tr>
+<tr><td>60%</td><td>108,000</td><td>~54%</td><td>Balanced</td></tr>
+<tr><td>70%</td><td>126,000</td><td>~63%</td><td>Conservative</td></tr>
+<tr><td>80%</td><td>144,000</td><td>~72%</td><td>Late</td></tr>
+<tr><td>90%</td><td>162,000</td><td>~81%</td><td>Near default</td></tr>
+<tr><td>100%</td><td>167,000</td><td>~83%</td><td>Same as default (capped)</td></tr>
+</table>
+
+<!-- ─── HOOKS ─── -->
+<h2 id="hooks">Hook System</h2>
+
+<h3>UserPromptSubmit</h3>
+<pre><code>// stdin:
+{
+  "session_id": "&lt;uuid&gt;",
+  "transcript_path": "/path/to/session.jsonl",
+  "cwd": "/current/dir",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "&lt;user's prompt text&gt;"
+}
+
+// Exit codes:
+//   0 = stdout parsed as JSON or added as context
+//   2 = blocks prompt, erases it
+//   other = non-blocking error</code></pre>
+
+<h3>PreCompact</h3>
+<pre><code>// stdin:
+{
+  "session_id": "&lt;uuid&gt;",
+  "transcript_path": "/path/to/session.jsonl",
+  "cwd": "/current/dir",
+  "hook_event_name": "PreCompact",
+  "trigger": "auto",
+  "custom_instructions": "&lt;existing or null&gt;"
+}
+
+// stdout = additional instructions appended to compact prompt
+// Cannot block compact (exit code 2 does NOT work here)</code></pre>
+
+<div class="callout warn">
+<strong>No token count in hook input</strong>
+Neither hook provides current token count. Must parse the JSONL and extract <code>usage</code> from the last assistant message.
+</div>
+
+<!-- ─── STRATEGIES ─── -->
+<h2 id="strategies">Strategy Options</h2>
+
+<!-- Strategy A -->
+<div class="strategy-card">
+<h3>Strategy A: Enhanced Auto-Compact</h3>
+<div class="meta">
+<span class="badge green">Zero crash risk</span>
+<span class="badge green">No kill/resume</span>
+<span class="badge blue">~1 hour to implement</span>
+</div>
+
+<p>Use Claude's built-in auto-compact with a lower threshold and custom preservation instructions.</p>
+
+<h4>How it works</h4>
+<div class="diagram">cclaude.sh wrapper
+  |
+  +-- Sets CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50
+  |
+  v
+Claude starts normally
+  |
+  v
+Context grows past 90K tokens
+  |
+  v
+<span class="warn">PreCompact hook fires</span>
+  |  Outputs: "Preserve file paths, errors, code snippets..."
+  |
+  v
+<span class="highlight">Claude's auto-compact runs with our instructions</span>
+  |  Generates 9-section summary
+  |  Appends compact_boundary + summary
+  |  Replaces in-memory messages
+  |
+  v
+Session continues seamlessly</div>
+
+<h4>PreCompact hook output example</h4>
+<pre><code>IMPORTANT: Preserve the following with HIGH detail:
+- All file paths mentioned in the conversation
+- All error messages and stack traces (verbatim)
+- All code snippets with line numbers
+- Architectural decisions and their rationale
+- Variable names, function names, class names
+- API endpoints, URLs, configuration values
+
+For each file discussed, include:
+- Full path
+- Key functions/classes modified
+- What changes were made and why
+
+Keep recent user messages verbatim (last 3-5 messages).</code></pre>
+
+<div class="pros-cons">
+<div>
+<div class="label good">Pros</div>
+<ul>
+<li>Zero crash risk (in-memory operation)</li>
+<li>Battle-tested by Anthropic</li>
+<li>Multi-compact aware (re-compaction)</li>
+<li>No kill, no resume, no wrapper complexity</li>
+<li>Works with all MCP tools</li>
+<li>Recently-read files auto-restored</li>
+</ul>
+</div>
+<div>
+<div class="label bad">Cons</div>
+<ul>
+<li>Claude generates summary, not Gemini</li>
+<li>No per-chunk compression control</li>
+<li>Summary is one blob, not chunk-by-chunk</li>
+<li>Can't customize compression ratio</li>
+</ul>
+</div>
+</div>
+</div>
+
+<!-- Strategy B -->
+<div class="strategy-card">
+<h3>Strategy B: Fake Compact Boundary + Gemini Summary</h3>
+<div class="meta">
+<span class="badge yellow">Low crash risk</span>
+<span class="badge yellow">Requires kill/resume</span>
+<span class="badge blue">~3 hours to implement</span>
+</div>
+
+<p>Instead of modifying existing JSONL lines, <strong>append</strong> a compact boundary marker + our Gemini-compressed summary. On resume, Claude only loads messages after the boundary.</p>
+
+<h4>How it works</h4>
+<div class="diagram">UserPromptSubmit hook fires
+  |
+  v
+Context above threshold?
+  |
+  +-- No --> exit 0 (pass through)
+  |
+  +-- Yes:
+        1. Read JSONL, find fat chunks
+        2. Compress via Gemini (per-chunk)
+        3. Build combined summary
+        4. <span class="highlight">APPEND to JSONL:</span>
+           a. compact_boundary marker
+           b. Summary message (our Gemini content)
+        5. Save user's prompt
+        6. Kill Claude
+        7. Wrapper resumes: claude --resume &lt;id&gt;
+        |
+        v
+  Claude reads JSONL, finds boundary
+  <span class="highlight">Only loads messages AFTER boundary</span>
+  No old MCP tool results to render = no crash</div>
+
+<div class="callout">
+<strong>Why this might avoid the crash</strong>
+After the compact boundary, there are no old MCP tool results to re-render. The TUI only sees our clean summary + the saved prompt. The problematic <code>b_T</code> function is never called on old content.
+</div>
+
+<div class="pros-cons">
+<div>
+<div class="label good">Pros</div>
+<ul>
+<li>Full control (Gemini per-chunk compression)</li>
+<li>Leverages Claude's own boundary mechanism</li>
+<li>Old messages preserved in JSONL (recoverable)</li>
+<li>No in-place modification of messages</li>
+</ul>
+</div>
+<div>
+<div class="label bad">Cons</div>
+<ul>
+<li>Still requires kill + resume</li>
+<li>Must match Claude's exact boundary format</li>
+<li>No recently-read file restoration</li>
+<li>Format may change between CLI versions</li>
+</ul>
+</div>
+</div>
+</div>
+
+<!-- Strategy C -->
+<div class="strategy-card">
+<h3>Strategy C: Hybrid &mdash; PreCompact + Gemini Intelligence</h3>
+<div class="meta">
+<span class="badge green">Zero crash risk</span>
+<span class="badge green">Gemini-powered</span>
+<span class="badge blue">~2 hours to implement</span>
+</div>
+
+<p>Auto-compact triggers early (50%). Our PreCompact hook analyzes the conversation via Gemini and generates dynamic, intelligent preservation instructions.</p>
+
+<h4>How it works</h4>
+<div class="diagram">Context hits 90K tokens
+  |
+  v
+<span class="warn">PreCompact hook fires</span>
+  |
+  +-- Read transcript_path (JSONL)
+  +-- Identify fat chunks & key content
+  +-- <span class="accent">Call Gemini:</span> "What's most important to preserve?"
+  +-- Output dynamic preservation instructions
+  |
+  v
+<span class="highlight">Claude's auto-compact runs with Gemini-guided instructions</span>
+  |
+  v
+Summary preserves what Gemini identified as critical
+Session continues seamlessly</div>
+
+<h4>PreCompact hook flow</h4>
+<pre><code>stdin (session info)
+  --> parse JSONL transcript
+  --> analyze: find recent user questions, fat chunks, key files
+  --> call Gemini Flash: "Given these conversation chunks,
+      what specific information MUST be preserved?"
+  --> Gemini returns: focused preservation directives
+  --> stdout: preservation instructions for Claude's compact</code></pre>
+
+<div class="pros-cons">
+<div>
+<div class="label good">Pros</div>
+<ul>
+<li>Zero crash risk (in-memory auto-compact)</li>
+<li>Gemini intelligence guides preservation</li>
+<li>Best of both: Claude's structure + Gemini's analysis</li>
+<li>No kill, no resume</li>
+<li>Multi-compact aware</li>
+</ul>
+</div>
+<div>
+<div class="label bad">Cons</div>
+<ul>
+<li>Adds latency (Gemini call during compact)</li>
+<li>PreCompact hook timeout may be tight</li>
+<li>Can't fully control output (Claude still writes summary)</li>
+<li>Double API cost (Gemini + Claude)</li>
+</ul>
+</div>
+</div>
+</div>
+
+<!-- ─── COMPARISON ─── -->
+<h2 id="comparison">Comparison Matrix</h2>
+
+<table>
+<tr>
+<th>Aspect</th>
+<th>A: Enhanced Auto-Compact</th>
+<th>B: Fake Boundary</th>
+<th>C: Hybrid</th>
+</tr>
+<tr><td>Crash risk</td><td><span class="badge green">None</span></td><td><span class="badge yellow">Low</span></td><td><span class="badge green">None</span></td></tr>
+<tr><td>Kill Claude?</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td>Resume needed?</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td>Compression quality</td><td>Good (Claude)</td><td>Best (Gemini per-chunk)</td><td>Very good (Gemini-guided)</td></tr>
+<tr><td>Implementation</td><td><span class="badge green">Low</span></td><td><span class="badge red">High</span></td><td><span class="badge yellow">Medium</span></td></tr>
+<tr><td>Maintenance</td><td><span class="badge green">Low</span></td><td><span class="badge red">High</span></td><td><span class="badge yellow">Medium</span></td></tr>
+<tr><td>MCP tools</td><td>Works</td><td>Works (after boundary)</td><td>Works</td></tr>
+<tr><td>Multi-compact</td><td>Built-in</td><td>Manual</td><td>Built-in</td></tr>
+<tr><td>Backup needed</td><td>No</td><td>Yes</td><td>No</td></tr>
+<tr><td>User experience</td><td>Seamless</td><td>Brief interruption</td><td>Seamless</td></tr>
+</table>
+
+<!-- ─── PLAN ─── -->
+<h2 id="plan">Implementation Plan</h2>
+
+<h3>Phase 1: Strategy A (immediate)</h3>
+<ol>
+<li>Update <code>cclaude.sh</code> wrapper: <code>export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50</code></li>
+<li>Create <code>PreCompact</code> hook with static preservation instructions</li>
+<li>Register hook in <code>~/.claude/settings.json</code></li>
+<li>Simplify <code>UserPromptSubmit</code> hook to monitoring-only (log context usage)</li>
+<li>Update <code>cbp install</code> to register both hooks</li>
+<li>Add <code>autoCompactPercent</code> to config (controls the env var)</li>
+<li>Test with real sessions</li>
+</ol>
+
+<h3>Phase 2: Strategy C enhancement</h3>
+<ol>
+<li>Add Gemini intelligence to PreCompact hook</li>
+<li>Analyze conversation to generate dynamic preservation instructions</li>
+<li>Test with various conversation types</li>
+<li>Measure summary quality vs vanilla auto-compact</li>
+</ol>
+
+<h3>Phase 3: Strategy B as power mode (optional)</h3>
+<ol>
+<li>Implement fake compact boundary as <code>cbp compact --mode=boundary</code></li>
+<li>For power users who want maximum compression control</li>
+<li>Test extensively with various session types</li>
+</ol>
+
+<h3>Files to change (Phase 1)</h3>
+<table>
+<tr><th>File</th><th>Change</th></tr>
+<tr><td><code>bin/cclaude.sh</code></td><td>Add <code>export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE</code></td></tr>
+<tr><td><code>bin/cbp</code></td><td>Update <code>install</code> to register PreCompact hook</td></tr>
+<tr><td><code>src/precompact-hook.ts</code></td><td>NEW: PreCompact hook entry point</td></tr>
+<tr><td><code>bin/precompact-hook.js</code></td><td>NEW: Entry point wrapper</td></tr>
+<tr><td><code>src/index.ts</code></td><td>Simplify to monitoring-only</td></tr>
+<tr><td><code>src/config.ts</code></td><td>Add <code>autoCompactPercent</code> config</td></tr>
+</table>
+
+<div class="callout success">
+<strong>Migration for existing users</strong>
+<code>cbp install</code> re-registers hooks (removes old compressor, adds PreCompact). Wrapper auto-updates. Old backups and logs remain accessible. <code>cbp restore</code> still works. Kill switch still works.
+</div>
+
+<p style="margin-top: 48px; color: var(--text2); font-size: 0.85rem; text-align: center; border-top: 1px solid var(--border); padding-top: 16px;">
+compact-by-parts v3 architecture document &mdash; generated 2026-03-07
+</p>
+
+</div>
+</body>
+</html>
