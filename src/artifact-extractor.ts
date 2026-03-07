@@ -34,28 +34,26 @@ interface HookInput {
 
 const URL_RE = /https?:\/\/[^\s"'<>)\]},]+/g;
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const PHONE_RE = /(?:\+\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{2,4}(?:[-.\s]?\d{2,4})?/g;
 const TICKET_RE = /\b[A-Z][A-Z0-9]+-\d+\b/g;  // JIRA-123, PROJ-456
 const IP_RE = /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b/g;
 const API_KEY_RE = /\b(AIza[A-Za-z0-9_-]{35}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{36}|xoxb-[A-Za-z0-9-]+)\b/g;
+const ACCOUNT_ID_RE = /\b(?:account|org|project)[_-]?id[:\s=]+["']?([a-zA-Z0-9_-]{8,})["']?/gi;
 
 const CONFIG_PATTERNS = [
   /\.env/, /\.json$/, /\.ya?ml$/, /\.toml$/, /\.ini$/, /\.conf$/,
   /config/, /settings/, /\.rc$/,
 ];
 
-// Known tools/services — extract when mentioned in output
-const TOOL_PATTERNS = [
-  /\b(docker|kubernetes|k8s|nginx|redis|postgres|postgresql|mysql|mongodb|sqlite)\b/i,
-  /\b(aws|gcp|azure|vercel|netlify|heroku|cloudflare|supabase|firebase)\b/i,
-  /\b(react|vue|angular|svelte|next\.?js|nuxt|express|fastify|django|flask|rails)\b/i,
-  /\b(webpack|vite|esbuild|rollup|turbopack|bun|deno)\b/i,
-  /\b(jest|vitest|playwright|cypress|mocha|pytest)\b/i,
-  /\b(prisma|drizzle|typeorm|sequelize|knex)\b/i,
-  /\b(tailwind|shadcn|mui|chakra)\b/i,
-  /\b(graphql|grpc|websocket|oauth|jwt)\b/i,
-  /\b(s3|ec2|lambda|rds|dynamodb|sqs|sns|cloudfront)\b/i,
-  /\b(stripe|twilio|sendgrid|openai|anthropic|gemini)\b/i,
+const DOC_EXTENSIONS = /\.(png|jpg|jpeg|gif|svg|webp|bmp|pdf|doc|docx|xls|xlsx|csv|pptx?|md|txt|html)$/i;
+
+// Skip common false-positive emails
+const EMAIL_SKIP = [
+  'example.com', '@types', '@modelcontextprotocol', '@anthropic',
+  'noreply', '@users.noreply', '.png', '.jpg', '.svg',
 ];
+
+const PHONE_FALSE_POSITIVES = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|^\d{4}-\d{2}-\d{2}|^\d+\.\d+\.\d+/;
 
 function extractUrls(text: string): string[] {
   const matches = text.match(URL_RE) || [];
@@ -65,18 +63,28 @@ function extractUrls(text: string): string[] {
 function extractEmails(text: string): string[] {
   const matches = text.match(EMAIL_RE) || [];
   return [...new Set(matches)].filter(e =>
-    // Skip common false positives
-    !e.endsWith('.png') && !e.endsWith('.jpg') && !e.includes('example.com')
-    && !e.includes('@types') && !e.includes('@modelcontextprotocol')
-    && !e.includes('@anthropic') && !e.includes('noreply')
+    !EMAIL_SKIP.some(skip => e.includes(skip))
   );
+}
+
+function extractPhones(text: string): string[] {
+  const matches = text.match(PHONE_RE) || [];
+  return [...new Set(matches)]
+    .map(p => p.trim())
+    .filter(p => {
+      // Must have at least 7 digits
+      const digits = p.replace(/\D/g, '');
+      if (digits.length < 7 || digits.length > 15) return false;
+      // Skip IPs, dates, version numbers
+      if (PHONE_FALSE_POSITIVES.test(p)) return false;
+      return true;
+    });
 }
 
 function extractTickets(text: string): string[] {
   const matches = text.match(TICKET_RE) || [];
   return [...new Set(matches)].filter(t =>
-    // Skip common false positives (HTTP methods, common prefixes)
-    !['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'].includes(t.split('-')[0])
+    !['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'HTTP', 'UTF', 'SHA', 'RSA', 'AES'].includes(t.split('-')[0])
     && t.length < 20
   );
 }
@@ -102,15 +110,14 @@ function extractApiKeys(text: string): { masked: string; type: string }[] {
   });
 }
 
-function extractToolMentions(text: string): string[] {
-  const found = new Set<string>();
-  for (const pattern of TOOL_PATTERNS) {
-    const matches = text.match(pattern);
-    if (matches) {
-      for (const m of matches) found.add(m.toLowerCase());
-    }
+function extractAccountIds(text: string): string[] {
+  const results: string[] = [];
+  let m: RegExpExecArray | null;
+  const re = new RegExp(ACCOUNT_ID_RE.source, ACCOUNT_ID_RE.flags);
+  while ((m = re.exec(text)) !== null) {
+    if (m[1]) results.push(m[1]);
   }
-  return [...found];
+  return [...new Set(results)].slice(0, 5);
 }
 
 function isConfigFile(path: string): boolean {
@@ -137,10 +144,8 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
 
       if (tool === 'Edit' && toolInput.old_string) {
         meta.action = 'edit';
-        const oldSnip = String(toolInput.old_string).slice(0, 100);
-        const newSnip = String(toolInput.new_string || '').slice(0, 100);
-        meta.changed_from = oldSnip;
-        meta.changed_to = newSnip;
+        meta.changed_from = String(toolInput.old_string).slice(0, 100);
+        meta.changed_to = String(toolInput.new_string || '').slice(0, 100);
         if (toolInput.replace_all) meta.replace_all = 'true';
       } else if (tool === 'Write') {
         meta.action = 'write';
@@ -161,6 +166,20 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
           metadata: { file: filePath, tool },
         });
       }
+
+      // Documents (images, PDFs, etc.)
+      if (DOC_EXTENSIONS.test(filePath)) {
+        const ext = filePath.match(DOC_EXTENSIONS)?.[1]?.toLowerCase() || '';
+        const description = output ? output.slice(0, 500) : '';
+        artifacts.push({
+          type: 'document',
+          content: filePath,
+          metadata: {
+            format: ext,
+            ...(description ? { description } : {}),
+          },
+        });
+      }
     }
   }
 
@@ -175,7 +194,6 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
       artifacts.push({ type: 'command', content: cmd, metadata: cmdMeta });
     }
 
-    // Failed command → error artifact
     if (exitCode !== undefined && exitCode !== 0 && output) {
       const errorContent = output.length > 3000 ? output.slice(-3000) : output;
       artifacts.push({
@@ -198,44 +216,36 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     }
   }
 
-  // ── Images (screenshots, diagrams) ──
-  if (tool === 'Read' && output) {
-    const filePath = toolInput.file_path || '';
-    if (/\.(png|jpg|jpeg|gif|svg|webp|bmp)$/i.test(filePath)) {
-      // Claude describes images when reading them — capture the description
-      const description = output.slice(0, 500);
-      artifacts.push({
-        type: 'image',
-        content: filePath,
-        metadata: { description },
-      });
-    }
-  }
-
-  // ── Extract URLs from any tool output ──
+  // ── URLs ──
   if (output) {
     const urls = extractUrls(output);
     for (const url of urls.slice(0, 10)) {
       if (url.length > 500) continue;
-      artifacts.push({
-        type: 'url',
-        content: url,
-        metadata: { source_tool: tool },
-      });
+      artifacts.push({ type: 'url', content: url, metadata: { source_tool: tool } });
     }
   }
 
-  // ── Extract emails ──
+  // ── Contacts: emails ──
   const emails = extractEmails(allText);
   for (const email of emails.slice(0, 5)) {
     artifacts.push({
-      type: 'email',
+      type: 'contact',
       content: email,
-      metadata: { source_tool: tool },
+      metadata: { kind: 'email', source_tool: tool },
     });
   }
 
-  // ── Extract ticket/issue numbers (JIRA-123, etc) ──
+  // ── Contacts: phone numbers ──
+  const phones = extractPhones(allText);
+  for (const phone of phones.slice(0, 3)) {
+    artifacts.push({
+      type: 'contact',
+      content: phone,
+      metadata: { kind: 'phone', source_tool: tool },
+    });
+  }
+
+  // ── Identifiers: tickets ──
   const tickets = extractTickets(allText);
   for (const ticket of tickets.slice(0, 5)) {
     artifacts.push({
@@ -245,7 +255,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     });
   }
 
-  // ── Extract IP addresses ──
+  // ── Identifiers: IP addresses ──
   const ips = extractIPs(allText);
   for (const ip of ips.slice(0, 5)) {
     artifacts.push({
@@ -255,7 +265,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     });
   }
 
-  // ── Extract API keys (masked) ──
+  // ── Identifiers: API keys (masked) ──
   const apiKeys = extractApiKeys(allText);
   for (const key of apiKeys.slice(0, 3)) {
     artifacts.push({
@@ -265,16 +275,14 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     });
   }
 
-  // ── Extract tool/service mentions ──
-  if (output.length > 20) {
-    const tools = extractToolMentions(allText);
-    for (const t of tools.slice(0, 5)) {
-      artifacts.push({
-        type: 'tool_mention',
-        content: t,
-        metadata: { source_tool: tool },
-      });
-    }
+  // ── Identifiers: account/user/project IDs ──
+  const accountIds = extractAccountIds(allText);
+  for (const id of accountIds) {
+    artifacts.push({
+      type: 'identifier',
+      content: id,
+      metadata: { kind: 'account_id', source_tool: tool },
+    });
   }
 
   return artifacts;
@@ -314,7 +322,6 @@ async function main() {
 
   debugLog(`  extracted=${artifacts.length} stored=${stored} (${artifacts.map(a => a.type).join(',')})`);
 
-  // Exit silently — PostToolUse hooks shouldn't produce output
   process.exit(0);
 }
 

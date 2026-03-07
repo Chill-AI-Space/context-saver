@@ -38,7 +38,7 @@ server.tool(
   'store_artifact',
   'Store a session artifact (file path, error, decision, code snippet, command, URL, config) for retrieval after context compaction',
   {
-    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'email', 'name', 'image', 'tool_mention', 'identifier'])
+    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier'])
       .describe('Artifact type'),
     content: z.string()
       .describe('The artifact content (file path, error message, code snippet, etc.)'),
@@ -68,7 +68,7 @@ server.tool(
   'query_artifacts',
   'Search session artifacts stored before context compaction. Use after compact to recover file paths, errors, decisions, code snippets, commands, URLs, and configs that were lost.',
   {
-    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'email', 'name', 'image', 'tool_mention', 'identifier']).optional()
+    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier']).optional()
       .describe('Filter by artifact type'),
     query: z.string().optional()
       .describe('Text search query (searches content and metadata)'),
