@@ -5,7 +5,12 @@ export type ArtifactType =
   | 'url'
   | 'decision'
   | 'code_snippet'
-  | 'config';
+  | 'config'
+  | 'email'
+  | 'name'
+  | 'image'
+  | 'tool_mention'
+  | 'identifier';  // API keys (masked), project IDs, ticket numbers, etc.
 
 export interface Artifact {
   id: string;
