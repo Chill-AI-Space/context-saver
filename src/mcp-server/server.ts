@@ -36,7 +36,7 @@ const server = new McpServer({
 // ── store_artifact ──────────────────────────────────────────
 server.tool(
   'store_artifact',
-  'Store a session artifact (file path, error, decision, code snippet, command, URL, config) for retrieval after context compaction',
+  'Store a session artifact for instant retrieval (~0.3ms). Use to preserve contacts with roles, decisions, important code snippets, and config context that would be lost after compaction.',
   {
     type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier'])
       .describe('Artifact type'),
@@ -66,7 +66,7 @@ server.tool(
 // ── query_artifacts ─────────────────────────────────────────
 server.tool(
   'query_artifacts',
-  'Search session artifacts stored before context compaction. Use after compact to recover file paths, errors, decisions, code snippets, commands, URLs, and configs that were lost.',
+  'Instant search (~0.3ms) across all session artifacts: file paths, contacts, errors, commands, URLs, decisions, configs. Auto-collected from every tool call and user message. Use after compaction or anytime you need to recall session context.',
   {
     type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier']).optional()
       .describe('Filter by artifact type'),
@@ -117,7 +117,7 @@ server.tool(
 // ── get_session_summary ─────────────────────────────────────
 server.tool(
   'get_session_summary',
-  'Get a compact overview of all stored session artifacts grouped by type. Use to see what information is available after context compaction.',
+  'Instant overview (~0.3ms) of all session artifacts grouped by type. Shows contacts, files, errors, commands, URLs, decisions collected throughout the session. Call this first after compaction.',
   {},
   async () => {
     mcpLog(`CALL get_session_summary`);
