@@ -91,6 +91,9 @@ function setHook(event, command, timeout) {
 const repo = '${REPO_DIR}';
 const node = '${NODE_CMD}';
 
+// UserPromptSubmit: extract contacts, URLs, identifiers from user input
+setHook('UserPromptSubmit', node + ' ' + repo + '/src/user-input-extractor.ts', 5000);
+
 // PostToolUse: extract artifacts (fast, no LLM)
 setHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000);
 
@@ -102,7 +105,7 @@ setHook('SessionEnd', node + ' ' + repo + '/src/session-end-hook.ts', 5000);
 
 fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
 "
-  ok "Hooks registered (PostToolUse, PreCompact, SessionEnd)"
+  ok "Hooks registered (UserPromptSubmit, PostToolUse, PreCompact, SessionEnd)"
 
   # Register MCP server for artifacts
   info "Registering artifacts MCP server..."
