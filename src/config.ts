@@ -22,6 +22,7 @@ export interface Config {
   maxConcurrentCompressions: number;
 
   // Storage settings
+  cooldownMinutes: number;
   backupEnabled: boolean;
   logsDir: string;
   backupsDir: string;
@@ -61,6 +62,8 @@ export const DEFAULT_CONFIG: Config = {
   // Max parallel Gemini calls
   maxConcurrentCompressions: 3,
 
+  // Cooldown after compression (prevents re-triggering while metadata is stale)
+  cooldownMinutes: 2,
   // Keep backup of original JSONL before compression
   backupEnabled: true,
   logsDir: `${HOME}/.config/compact-by-parts/logs`,
@@ -94,7 +97,7 @@ export function printConfig(): void {
     { title: 'Trigger', keys: ['contextThresholdPercent', 'maxContextTokens', 'minChunkSizeChars', 'skipLastNMessages'] },
     { title: 'Compression', keys: ['relevanceWeights', 'targetCompressionRatio', 'maxChunkCharsForPrompt', 'maxUserMessageChars'] },
     { title: 'Gemini API', keys: ['geminiModel', 'geminiTemperature', 'geminiMaxOutputTokens', 'geminiRetries', 'geminiRetryDelayMs', 'maxConcurrentCompressions'] },
-    { title: 'Storage', keys: ['backupEnabled', 'logsDir', 'backupsDir'] },
+    { title: 'Storage', keys: ['cooldownMinutes', 'backupEnabled', 'logsDir', 'backupsDir'] },
   ];
 
   for (const section of sections) {

@@ -145,12 +145,14 @@ export function analyzeSession(jsonlPath: string, config: Config): AnalysisResul
   // Find fat chunks (excluding last N messages)
   const skipAfterIndex = messages.length - config.skipLastNMessages;
   const fatChunks = messages
-    .filter(m =>
-      m.contentSize >= config.minChunkSizeChars &&
-      m.lineIndex < skipAfterIndex &&
-      (m.type === 'user' || m.type === 'assistant') &&
-      m.type !== 'system'
-    )
+    .filter(m => {
+      if (m.contentSize < config.minChunkSizeChars) return false;
+      if (m.lineIndex >= skipAfterIndex) return false;
+      if (m.type !== 'user' && m.type !== 'assistant') return false;
+      // Skip messages where content is only tool_use blocks — can't compress these
+      if (Array.isArray(m.content) && m.content.every((b: any) => b.type === 'tool_use')) return false;
+      return true;
+    })
     .sort((a, b) => b.contentSize - a.contentSize);
 
   // Extract recent user messages with weights

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs';
+import { execSync, spawn } from 'node:child_process';
 import { findCurrentSession } from './session-finder.ts';
 import { analyzeSession } from './context-analyzer.ts';
 import { compressChunks } from './compressor.ts';
@@ -15,6 +15,11 @@ const SESSION_FILE = `${CONFIG_DIR}/pending-session.txt`;
 const TTY_FILE = `${CONFIG_DIR}/pending-tty.txt`;
 const FLAGS_FILE = `${CONFIG_DIR}/pending-flags.txt`;
 const LOCK_FILE = `${CONFIG_DIR}/compressing.lock`;
+const CWD_FILE = `${CONFIG_DIR}/pending-cwd.txt`;
+const PROMPT_BACKUP = `${CONFIG_DIR}/prompt-backup.txt`;
+const WRAPPER_FILE = `${CONFIG_DIR}/pending-wrapper.txt`;
+const COOLDOWN_DIR = `${CONFIG_DIR}/cooldowns`;
+// cooldownMinutes comes from config
 
 /** Read hook input from stdin */
 async function readStdin(): Promise<{ prompt: string; cwd: string; session_id?: string }> {
@@ -82,12 +87,46 @@ function failSafe() {
   try { unlinkSync(SESSION_FILE); } catch {}
   try { unlinkSync(TTY_FILE); } catch {}
   try { unlinkSync(FLAGS_FILE); } catch {}
+  try { unlinkSync(CWD_FILE); } catch {}
+  try { unlinkSync(PROMPT_BACKUP); } catch {}
+  try { unlinkSync(WRAPPER_FILE); } catch {}
   try { unlinkSync(LOCK_FILE); } catch {}
+}
+
+/** Kill the parent Claude process so the wrapper/daemon can resume the session */
+function killParentClaude(log: (msg: string) => void): void {
+  try {
+    let pid = process.ppid;
+    for (let i = 0; i < 5 && pid > 1; i++) {
+      const args = execSync(`ps -o args= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      if (args.includes('claude') && !args.includes('compact-by-parts')) {
+        log(`Sending SIGTERM to Claude (PID ${pid})`);
+        process.kill(pid, 'SIGTERM');
+        // Escalate to SIGKILL if still alive after 3s
+        spawn('sh', ['-c', `sleep 3 && kill -0 ${pid} 2>/dev/null && kill -9 ${pid} 2>/dev/null`], {
+          detached: true, stdio: 'ignore',
+        }).unref();
+        return;
+      }
+      const ppid = execSync(`ps -o ppid= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
+      pid = parseInt(ppid, 10);
+      if (isNaN(pid)) break;
+    }
+    log('Could not find parent Claude process to kill');
+  } catch (e: any) {
+    log(`Failed to kill parent: ${e.message}`);
+  }
 }
 
 export async function run(): Promise<void> {
   const config = loadConfig();
   const log = (msg: string) => process.stderr.write(`[compact-by-parts] ${msg}\n`);
+
+  // 0. Kill switch — skip if disabled
+  const enabledFile = `${CONFIG_DIR}/enabled`;
+  if (!existsSync(enabledFile)) {
+    process.exit(0); // Silent — no log spam
+  }
 
   // 1. Read hook input
   const input = await readStdin();
@@ -117,6 +156,18 @@ export async function run(): Promise<void> {
     process.exit(0);
   }
 
+  // 4b. Cooldown — don't re-compress if we just did (metadata doesn't update after compression)
+  const cooldownFile = `${COOLDOWN_DIR}/${session.sessionId}.txt`;
+  try {
+    const lastTs = parseInt(readFileSync(cooldownFile, 'utf-8'), 10);
+    const cooldownMs = config.cooldownMinutes * 60 * 1000;
+    const elapsed = Date.now() - lastTs;
+    if (elapsed < cooldownMs) {
+      log(`Session compressed ${Math.round(elapsed / 1000)}s ago, cooldown (${Math.round((cooldownMs - elapsed) / 1000)}s left). Passing through.`);
+      process.exit(0);
+    }
+  } catch {}
+
   // 5. Check lock — if already compressing, pass through
   if (existsSync(LOCK_FILE)) {
     log('Compression already in progress (lock exists), passing through');
@@ -144,23 +195,20 @@ export async function run(): Promise<void> {
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(LOCK_FILE, String(process.pid));
 
-  // 8. Save user's prompt, session ID, TTY, and flags to pending files
-  writeFileSync(PENDING_FILE, userPrompt);
-  writeFileSync(SESSION_FILE, session.sessionId);
+  // 8. Save prompt backup (crash recovery only — doesn't trigger daemon)
+  writeFileSync(PROMPT_BACKUP, userPrompt);
 
+  // Detect TTY and flags early (while Claude process tree is alive)
   const tty = findParentTty();
-  if (tty) {
-    writeFileSync(TTY_FILE, tty);
-    log(`TTY: ${tty}`);
-  }
+  if (tty) log(`TTY: ${tty}`);
 
   const flags = findParentFlags();
-  if (flags.length > 0) {
-    writeFileSync(FLAGS_FILE, flags.join('\n'));
-    log(`Flags: ${flags.join(' ')}`);
-  }
+  if (flags.length > 0) log(`Flags: ${flags.join(' ')}`);
 
-  log(`Saved prompt (${userPrompt.length} chars) and session ${session.sessionId.slice(0, 8)}...`);
+  // Use session_id from Claude's stdin if available (authoritative)
+  const sessionId = input.session_id || session.sessionId;
+
+  log(`Compressing session ${sessionId.slice(0, 8)}... prompt (${userPrompt.length} chars) backed up.`);
 
   const startTime = Date.now();
   try {
@@ -198,7 +246,7 @@ export async function run(): Promise<void> {
 
     // 13. Write log
     const compressionLog: CompressionLog = {
-      sessionId: session.sessionId,
+      sessionId,
       timestamp: new Date().toISOString(),
       jsonlPath: session.jsonlPath,
       backupPath,
@@ -234,9 +282,29 @@ export async function run(): Promise<void> {
     // 14. Release lock
     try { unlinkSync(LOCK_FILE); } catch {}
 
-    // 15. Exit 2 — block the prompt, daemon will resume claude in the same terminal tab
-    log('Exiting with code 2 — daemon will resume session with saved prompt');
-    process.exit(2);
+    // 15. Write cooldown marker (prevents re-triggering — JSONL metadata doesn't update after compression)
+    mkdirSync(COOLDOWN_DIR, { recursive: true });
+    writeFileSync(cooldownFile, String(Date.now()));
+
+    // 16. Write pending files for resume (PENDING_FILE last — triggers daemon via WatchPaths)
+    writeFileSync(SESSION_FILE, sessionId);
+    writeFileSync(CWD_FILE, cwd);
+    if (tty) writeFileSync(TTY_FILE, tty);
+    if (flags.length > 0) writeFileSync(FLAGS_FILE, flags.join('\n'));
+    if (process.env.COMPACT_BY_PARTS_WRAPPER) writeFileSync(WRAPPER_FILE, '1');
+    writeFileSync(PENDING_FILE, userPrompt); // Last — triggers daemon
+
+    // 17. Show manual resume command in case auto-resume fails
+    const resumeFlags = flags.length > 0 ? ' ' + flags.join(' ') : '';
+    log(`Manual resume: cd ${cwd} && claude --resume '${sessionId}'${resumeFlags}`);
+
+    // 18. Kill Claude to free terminal for seamless resume
+    log('Stopping Claude for seamless resume...');
+    killParentClaude(log);
+
+    // Brief delay for signal delivery, then exit
+    await new Promise(r => setTimeout(r, 1000));
+    process.exit(0);
 
   } catch (err: any) {
     // Compression failed — fail-safe: delete pending file, release lock, pass through

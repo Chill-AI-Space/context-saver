@@ -6,6 +6,11 @@ CONFIG_DIR="$HOME/.config/compact-by-parts"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 FLAGS_FILE="$CONFIG_DIR/pending-flags.txt"
+CWD_FILE="$CONFIG_DIR/pending-cwd.txt"
+WRAPPER_FILE="$CONFIG_DIR/pending-wrapper.txt"
+
+# Tell the hook we're running through the wrapper (so daemon doesn't interfere)
+export COMPACT_BY_PARTS_WRAPPER=1
 
 # Extract persistent flags from original args (e.g. --dangerously-skip-permissions)
 PERSIST_FLAGS=()
@@ -28,7 +33,8 @@ while true; do
   if [ -f "$PENDING" ]; then
     PROMPT=$(cat "$PENDING")
     SESSION=$(cat "$SESSION_FILE" 2>/dev/null)
-    rm -f "$PENDING" "$SESSION_FILE"
+    RESUME_CWD=$(cat "$CWD_FILE" 2>/dev/null)
+    rm -f "$PENDING" "$SESSION_FILE" "$CWD_FILE" "$WRAPPER_FILE"
 
     # Read saved flags
     SAVED_FLAGS=()
@@ -37,6 +43,17 @@ while true; do
         [ -n "$flag" ] && SAVED_FLAGS+=("$flag")
       done < "$FLAGS_FILE"
     fi
+
+    # cd to the original project directory (--resume is project-scoped)
+    if [ -n "$RESUME_CWD" ] && [ -d "$RESUME_CWD" ]; then
+      cd "$RESUME_CWD"
+    fi
+
+    echo ""
+    echo "  ↻ compact-by-parts: resuming session..."
+    echo "  Session: ${SESSION:0:8}..."
+    echo "  Prompt preserved ($(echo -n "$PROMPT" | wc -c | tr -d ' ') chars)"
+    echo ""
 
     if [ -n "$SESSION" ]; then
       env -u CLAUDECODE claude --resume "$SESSION" "${SAVED_FLAGS[@]}" -p "$PROMPT"

@@ -1,12 +1,15 @@
 #!/bin/bash
 # Resume daemon — triggered by launchd when pending-prompt.txt appears.
 # Finds the terminal tab where claude was running and resumes the session there.
+# If cclaude.sh wrapper is active, it handles resume — daemon skips.
 
 CONFIG_DIR="$HOME/.config/compact-by-parts"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 TTY_FILE="$CONFIG_DIR/pending-tty.txt"
 FLAGS_FILE="$CONFIG_DIR/pending-flags.txt"
+CWD_FILE="$CONFIG_DIR/pending-cwd.txt"
+WRAPPER_FILE="$CONFIG_DIR/pending-wrapper.txt"
 DAEMON_LOG="$CONFIG_DIR/daemon.log"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$DAEMON_LOG"; }
@@ -20,10 +23,29 @@ if [ ! -f "$PENDING" ]; then
   exit 0
 fi
 
+# If cclaude.sh wrapper is handling resume, skip
+if [ -f "$WRAPPER_FILE" ]; then
+  log "Wrapper (cclaude.sh) is active — skipping daemon resume"
+  # Don't delete pending files — cclaude.sh will read them
+  rm -f "$WRAPPER_FILE"
+  exit 0
+fi
+
+# Small delay — let the hook finish writing all pending files
+sleep 2
+
+# Re-check: wrapper file might have appeared after initial check
+if [ -f "$WRAPPER_FILE" ]; then
+  log "Wrapper appeared during wait — skipping"
+  rm -f "$WRAPPER_FILE"
+  exit 0
+fi
+
 # Read saved state
 PROMPT=$(cat "$PENDING")
 SESSION=$(cat "$SESSION_FILE" 2>/dev/null || echo "")
 TARGET_TTY=$(cat "$TTY_FILE" 2>/dev/null || echo "")
+RESUME_CWD=$(cat "$CWD_FILE" 2>/dev/null || echo "")
 FLAGS=""
 if [ -f "$FLAGS_FILE" ]; then
   FLAGS=$(tr '\n' ' ' < "$FLAGS_FILE" | sed 's/ *$//')
@@ -31,19 +53,25 @@ fi
 
 log "Session:  ${SESSION:-<none>}"
 log "TTY:      ${TARGET_TTY:-<none>}"
+log "CWD:      ${RESUME_CWD:-<none>}"
 log "Flags:    ${FLAGS:-<none>}"
 log "Prompt:   $(echo "$PROMPT" | head -1 | cut -c1-100)..."
 
 # Clean up pending files immediately
-rm -f "$PENDING" "$SESSION_FILE" "$TTY_FILE" "$FLAGS_FILE"
+rm -f "$PENDING" "$SESSION_FILE" "$TTY_FILE" "$FLAGS_FILE" "$CWD_FILE" "$WRAPPER_FILE"
 
 if [ -z "$SESSION" ]; then
   log "ERROR: No session ID — cannot resume"
   exit 1
 fi
 
-# Build the resume command
-RESUME_CMD="claude --resume '${SESSION}'"
+# Build cd + resume command
+CD_CMD=""
+if [ -n "$RESUME_CWD" ]; then
+  CD_CMD="cd '${RESUME_CWD}' && "
+fi
+
+RESUME_CMD="${CD_CMD}claude --resume '${SESSION}'"
 [ -n "$FLAGS" ] && RESUME_CMD="$RESUME_CMD $FLAGS"
 
 # Escape prompt for shell embedding (single quotes)
@@ -56,7 +84,7 @@ FULL_CMD="${BANNER}; ${RESUME_CMD}"
 
 log "Command:  $RESUME_CMD"
 
-# --- Strategy 1: Target the original Terminal tab by TTY ---
+# --- Strategy: Target the original Terminal tab by TTY ---
 if [ -n "$TARGET_TTY" ]; then
   log "Looking for tab: $TARGET_TTY"
 
@@ -119,7 +147,7 @@ if [ -n "$TARGET_TTY" ]; then
   fi
 fi
 
-# --- Strategy 2: Fallback — open a new Terminal tab ---
+# --- Fallback: open a new Terminal tab (only if original tab unavailable) ---
 log "Fallback: opening new Terminal tab"
 
 osascript -e "

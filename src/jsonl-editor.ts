@@ -38,14 +38,37 @@ export function applyCompression(
       // Replace content in the parsed message
       const modified = structuredClone(msg.parsed);
       if (modified.message?.content) {
-        // Replace content with compressed text
-        modified.message.content = compressionMap.get(msg.lineIndex)!;
+        const compressedText = compressionMap.get(msg.lineIndex)!;
+        const originalContent = modified.message.content;
 
-        // If original content was array (content blocks), wrap in text block
-        if (Array.isArray(msg.content)) {
-          modified.message.content = [
-            { type: 'text', text: compressionMap.get(msg.lineIndex)! },
-          ];
+        if (Array.isArray(originalContent)) {
+          const hasToolUse = originalContent.some((b: any) => b.type === 'tool_use');
+
+          if (hasToolUse) {
+            // tool_use messages: DON'T modify — changing input breaks Claude's validation
+            // Skip this chunk (keep original)
+            outputLines.push(msg.rawLine);
+            continue;
+          }
+
+          // tool_result messages: compress content inside block, preserve tool_use_id
+          const hasToolResult = originalContent.some((b: any) => b.type === 'tool_result');
+          if (hasToolResult) {
+            modified.message.content = originalContent.map((block: any) => {
+              if (block.type === 'tool_result') {
+                return { ...block, content: compressedText };
+              }
+              return block; // keep other blocks in multi-block messages
+            });
+          } else {
+            // Pure text/other content — replace with single text block
+            modified.message.content = [
+              { type: 'text', text: compressedText },
+            ];
+          }
+        } else {
+          // String content — keep as string (Claude CLI handles string vs array differently)
+          modified.message.content = compressedText;
         }
       }
       outputLines.push(JSON.stringify(modified));
