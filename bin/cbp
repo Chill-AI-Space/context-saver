@@ -54,12 +54,23 @@ cmd_install() {
     GEMINI_OK=true
   fi
 
+  # Check config.json for API key
+  if [ "$GEMINI_OK" = false ] && [ -f "$CONFIG_DIR/config.json" ]; then
+    if node -e "const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8')); process.exit(c.geminiApiKey ? 0 : 1)" 2>/dev/null; then
+      ok "Gemini API key in config.json"
+      GEMINI_OK=true
+    fi
+  fi
+
   if [ "$GEMINI_OK" = false ]; then
-    fail "No Gemini API access. Set up one of:"
-    echo "    1. gcloud auth application-default login"
-    echo "    2. export GEMINI_API_KEY=your-key"
-    echo "    3. echo 'key' > $CONFIG_DIR/gemini-key.txt"
-    exit 1
+    warn "No Gemini API access found. Set up one of:"
+    echo "    1. cbp set-key YOUR_KEY            (easiest)"
+    echo "    2. export GEMINI_API_KEY=your-key   (env variable)"
+    echo "    3. gcloud auth application-default login (Vertex AI)"
+    echo ""
+    echo -e "    ${DIM}Get a key from: https://aistudio.google.com/apikey${NC}"
+    echo ""
+    echo -e "    ${YELLOW}Continuing install without Gemini — you can add a key later with: cbp set-key${NC}"
   fi
 
   # Create config directory
@@ -238,14 +249,16 @@ cmd_status() {
   fi
 
   # Gemini?
-  if gcloud auth application-default print-access-token &>/dev/null; then
-    ok "Gemini API: Vertex AI (gcloud ADC)"
+  if [ -f "$CONFIG_DIR/config.json" ] && node -e "const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8')); process.exit(c.geminiApiKey ? 0 : 1)" 2>/dev/null; then
+    ok "Gemini API: key in config.json"
   elif [ -n "${GEMINI_API_KEY:-}" ]; then
     ok "Gemini API: env var"
   elif [ -f "$CONFIG_DIR/gemini-key.txt" ]; then
     ok "Gemini API: key file"
+  elif gcloud auth application-default print-access-token &>/dev/null; then
+    ok "Gemini API: Vertex AI (gcloud ADC)"
   else
-    fail "Gemini API: not configured"
+    fail "Gemini API: not configured (run: cbp set-key YOUR_KEY)"
   fi
 
   # Config
@@ -316,7 +329,7 @@ cmd_verify() {
   check "[ -x '${REPO_DIR}/bin/cclaude.sh' ]" \
     "Wrapper script is executable"
 
-  check "gcloud auth application-default print-access-token || [ -n '${GEMINI_API_KEY:-}' ] || [ -f '$CONFIG_DIR/gemini-key.txt' ]" \
+  check "node -e \"const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8'));process.exit(c.geminiApiKey?0:1)\" 2>/dev/null || [ -n '${GEMINI_API_KEY:-}' ] || [ -f '$CONFIG_DIR/gemini-key.txt' ] || gcloud auth application-default print-access-token" \
     "Gemini API access"
 
   check "[ -f '$ENABLED_FILE' ]" \
@@ -488,6 +501,58 @@ cmd_test() {
 }
 
 # ─────────────────────────────────────────────────────────────
+# set-key — save Gemini API key to config.json
+# ─────────────────────────────────────────────────────────────
+cmd_set_key() {
+  local KEY="${1:-}"
+
+  if [ -z "$KEY" ]; then
+    echo "Usage: cbp set-key <gemini-api-key>"
+    echo ""
+    echo "  Get a key from: https://aistudio.google.com/apikey"
+    echo "  The key is saved to: $CONFIG_DIR/config.json"
+    exit 1
+  fi
+
+  mkdir -p "$CONFIG_DIR"
+  local CONFIG_FILE="$CONFIG_DIR/config.json"
+
+  if [ -f "$CONFIG_FILE" ]; then
+    # Merge into existing config
+    node -e "
+const fs = require('fs');
+const config = JSON.parse(fs.readFileSync('$CONFIG_FILE', 'utf-8'));
+config.geminiApiKey = '$KEY';
+fs.writeFileSync('$CONFIG_FILE', JSON.stringify(config, null, 2) + '\n');
+"
+  else
+    echo "{\"geminiApiKey\": \"$KEY\"}" | node -e "
+const fs = require('fs');
+let input = '';
+process.stdin.on('data', d => input += d);
+process.stdin.on('end', () => {
+  fs.writeFileSync('$CONFIG_FILE', JSON.stringify(JSON.parse(input), null, 2) + '\n');
+});
+"
+  fi
+
+  ok "Gemini API key saved to $CONFIG_FILE"
+
+  # Verify the key works
+  info "Testing API key..."
+  local STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"contents":[{"parts":[{"text":"hi"}]}]}')
+
+  if [ "$STATUS" = "200" ]; then
+    ok "API key works"
+  else
+    warn "API returned HTTP $STATUS — key may be invalid or quota exceeded"
+  fi
+}
+
+# ─────────────────────────────────────────────────────────────
 # cleanup — remove stale lock/pending files
 # ─────────────────────────────────────────────────────────────
 cmd_cleanup() {
@@ -527,6 +592,9 @@ cmd_help() {
   echo "    disable     Turn off (hook passes through silently)"
   echo "    status      Show current state"
   echo ""
+  echo "  API:"
+  echo "    set-key <key>   Save Gemini API key to config"
+  echo ""
   echo "  Operations:"
   echo "    compress <id>   Manually compress a session"
   echo "    restore [id]    Restore session from backup"
@@ -554,6 +622,7 @@ case "$COMMAND" in
   config)    cmd_config ;;
   test)      cmd_test ;;
   cleanup)   cmd_cleanup ;;
+  set-key)   cmd_set_key "$@" ;;
   help|--help|-h) cmd_help ;;
   *)
     fail "Unknown command: $COMMAND"

@@ -18,6 +18,7 @@ export interface Config {
   compressionPrompt: string;
 
   // Gemini API settings
+  geminiApiKey: string;
   geminiModel: string;
   geminiTemperature: number;
   geminiMaxOutputTokens: number;
@@ -87,6 +88,8 @@ export const DEFAULT_CONFIG: Config = {
   //            {{targetPercent}}, {{content}}
   compressionPrompt: DEFAULT_PROMPT,
 
+  // Gemini API key (if set, used instead of gcloud ADC or env var)
+  geminiApiKey: '',
   // Gemini model for compression
   geminiModel: 'gemini-2.0-flash',
   // Low temperature for deterministic compression

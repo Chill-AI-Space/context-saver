@@ -52,30 +52,27 @@ You type a prompt
 
 ### Gemini API setup
 
-**Option A — Google Cloud ADC (recommended, higher rate limits):**
+**Option A — API key (easiest, recommended for most users):**
+
+Get a free key from https://aistudio.google.com/apikey, then:
 
 ```bash
-gcloud auth application-default login \
-  --scopes="https://www.googleapis.com/auth/cloud-platform"
+cbp set-key YOUR_KEY_HERE
 ```
 
-If you have a specific GCP project:
-```bash
-export GOOGLE_CLOUD_PROJECT="your-project-id"
-```
+The key is saved to `~/.config/compact-by-parts/config.json` and verified automatically.
 
-**Option B — Gemini API key:**
-
-Get a key from https://aistudio.google.com/apikey, then either:
+**Option B — Environment variable:**
 
 ```bash
 export GEMINI_API_KEY="YOUR_KEY_HERE"
 ```
 
-Or save to file:
+**Option C — Google Cloud ADC (higher rate limits, needs gcloud):**
+
 ```bash
-mkdir -p ~/.config/compact-by-parts
-echo "YOUR_KEY_HERE" > ~/.config/compact-by-parts/gemini-key.txt
+gcloud auth application-default login \
+  --scopes="https://www.googleapis.com/auth/cloud-platform"
 ```
 
 ## CLI tool: `cbp`
@@ -97,6 +94,12 @@ All management through one command: `bin/cbp`
 | `cbp enable` | Turn on compression (creates kill switch file) |
 | `cbp disable` | Turn off — hook passes through silently |
 | `cbp status` | Show state: enabled, hook, alias, API, stats |
+
+### API
+
+| Command | What it does |
+|---------|-------------|
+| `cbp set-key <key>` | Save Gemini API key to config (easiest setup) |
 
 ### Operations
 

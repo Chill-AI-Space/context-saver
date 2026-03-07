@@ -27,31 +27,38 @@ function getVertexAccessToken(): string {
   }
 }
 
-/** Determine which API to use: Vertex AI (ADC) or Gemini API (key) */
-function getApiConfig(): { type: 'vertex'; token: string; project: string } | { type: 'gemini'; apiKey: string } {
-  // Prefer Vertex AI with ADC (no rate limit issues)
-  try {
-    const token = getVertexAccessToken();
-    const project = process.env.GOOGLE_CLOUD_PROJECT || 'skillset-analytics-487510';
-    return { type: 'vertex', token, project };
-  } catch {
-    // Fall back to Gemini API key
+/** Determine which API to use: Vertex AI (ADC) or Gemini API (key)
+ *  Priority: 1) config.json geminiApiKey  2) GEMINI_API_KEY env  3) gemini-key.txt  4) gcloud ADC */
+function getApiConfig(config?: { geminiApiKey?: string }): { type: 'vertex'; token: string; project: string } | { type: 'gemini'; apiKey: string } {
+  // 1. Key from config.json (best for distribution)
+  if (config?.geminiApiKey) {
+    return { type: 'gemini', apiKey: config.geminiApiKey };
   }
 
+  // 2. Environment variable
   if (process.env.GEMINI_API_KEY) {
     return { type: 'gemini', apiKey: process.env.GEMINI_API_KEY };
   }
 
-  const configPath = join(HOME, '.config', 'compact-by-parts', 'gemini-key.txt');
+  // 3. Key file
+  const keyPath = join(HOME, '.config', 'compact-by-parts', 'gemini-key.txt');
   try {
-    const key = readFileSync(configPath, 'utf-8').trim();
-    return { type: 'gemini', apiKey: key };
-  } catch {
-    // empty
-  }
+    const key = readFileSync(keyPath, 'utf-8').trim();
+    if (key) return { type: 'gemini', apiKey: key };
+  } catch {}
+
+  // 4. Vertex AI with gcloud ADC (highest rate limits, needs gcloud setup)
+  try {
+    const token = getVertexAccessToken();
+    const project = process.env.GOOGLE_CLOUD_PROJECT || 'skillset-analytics-487510';
+    return { type: 'vertex', token, project };
+  } catch {}
 
   throw new Error(
-    'No API access found. Set up gcloud ADC, GEMINI_API_KEY env var, or write key to ~/.config/compact-by-parts/gemini-key.txt'
+    'No Gemini API access. Options:\n' +
+    '  1. cbp set-key YOUR_KEY          (saved to config.json)\n' +
+    '  2. export GEMINI_API_KEY=YOUR_KEY (env variable)\n' +
+    '  3. gcloud auth application-default login (Vertex AI)'
   );
 }
 
@@ -147,7 +154,7 @@ export async function compressChunks(
   recentUserMessages: { content: string; weight: number }[],
   config: Config,
 ): Promise<CompressResult[]> {
-  const apiConfig = getApiConfig();
+  const apiConfig = getApiConfig(config as any);
   process.stderr.write(`[compact-by-parts] Using ${apiConfig.type === 'vertex' ? 'Vertex AI' : 'Gemini API'}\n`);
 
   const results: CompressResult[] = [];
