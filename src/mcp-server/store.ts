@@ -1,4 +1,4 @@
-import { readFileSync, appendFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Artifact, ArtifactType, SessionMeta } from './types.ts';
@@ -141,6 +141,49 @@ export class ArtifactStore {
     );
     if (isDuplicate) return null;
     return this.store(type, content, metadata);
+  }
+
+  /** Get artifacts from the most recently active session (or all active sessions) */
+  static getActiveArtifacts(): Artifact[] {
+    try {
+      const files = readdirSync(SESSIONS_DIR).filter(f => f.endsWith('.jsonl'));
+      if (files.length === 0) return [];
+
+      // Sort by modification time, most recent first
+      const sorted = files
+        .map(f => ({ name: f, mtime: statSync(join(SESSIONS_DIR, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+
+      // Read artifacts from all active sessions (most recent first)
+      const allArtifacts: Artifact[] = [];
+      for (const file of sorted) {
+        const sessionId = file.name.replace('.jsonl', '');
+        const store = new ArtifactStore(sessionId);
+        allArtifacts.push(...store.getAll());
+      }
+
+      // Sort all by created_at descending
+      allArtifacts.sort((a, b) => b.created_at - a.created_at);
+      return allArtifacts;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Find the most recently active session ID */
+  static findActiveSessionId(): string | null {
+    try {
+      const files = readdirSync(SESSIONS_DIR).filter(f => f.endsWith('.jsonl'));
+      if (files.length === 0) return null;
+
+      const sorted = files
+        .map(f => ({ name: f, mtime: statSync(join(SESSIONS_DIR, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+
+      return sorted[0].name.replace('.jsonl', '');
+    } catch {
+      return null;
+    }
   }
 
   /** Clean up expired sessions (24h after ended_at) */

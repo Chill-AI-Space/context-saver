@@ -1,18 +1,31 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { ArtifactStore } from './store.ts';
 import type { ArtifactType } from './types.ts';
 
-// Session ID passed via env or arg
-const SESSION_ID = process.env.CBP_SESSION_ID || process.argv[2] || 'unknown';
+const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
+const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
 
-const store = new ArtifactStore(SESSION_ID);
+function mcpLog(msg: string): void {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    const ts = new Date().toISOString();
+    appendFileSync(join(LOG_DIR, 'mcp-calls.log'), `[${ts}] ${msg}\n`);
+  } catch {}
+  process.stderr.write(`[artifacts-mcp] ${msg}\n`);
+}
+
+// MCP server doesn't receive session_id from Claude Code.
+// Instead, we work with ALL sessions — the store queries across all active sessions.
+// This is fine because artifacts are deduplicated and session-scoped by the hooks.
 
 // Clean up expired sessions on startup
 const cleaned = ArtifactStore.cleanup();
 if (cleaned > 0) {
-  process.stderr.write(`[artifacts] Cleaned up ${cleaned} expired session(s)\n`);
+  mcpLog(`Cleaned up ${cleaned} expired session(s)`);
 }
 
 const server = new McpServer({
@@ -33,15 +46,18 @@ server.tool(
       .describe('Optional key-value metadata (e.g., {file: "src/index.ts", line: "42"})'),
   },
   async ({ type, content, metadata }) => {
+    mcpLog(`CALL store_artifact type=${type} content=${content.slice(0, 80)}`);
+    const sessionId = ArtifactStore.findActiveSessionId() || 'manual';
+    const store = new ArtifactStore(sessionId);
     const artifact = store.storeIfNew(type as ArtifactType, content, metadata || {});
     if (!artifact) {
       return { content: [{ type: 'text' as const, text: 'Duplicate artifact (already stored recently)' }] };
     }
-    const summary = store.getSummary();
+    const all = ArtifactStore.getActiveArtifacts();
     return {
       content: [{
         type: 'text' as const,
-        text: `Stored ${type} artifact (${summary.total} total: ${Object.entries(summary.byType).map(([t, n]) => `${n} ${t}`).join(', ')})`,
+        text: `Stored ${type} artifact (${all.length} total across session)`,
       }],
     };
   },
@@ -60,12 +76,25 @@ server.tool(
       .describe('Max results to return (default: 20)'),
   },
   async ({ type, query, limit }) => {
-    const results = store.query({
-      type: type as ArtifactType | undefined,
-      query: query || undefined,
-      limit: limit || 20,
-    });
+    mcpLog(`CALL query_artifacts type=${type || 'all'} query=${query || 'none'} limit=${limit || 20}`);
 
+    let results = ArtifactStore.getActiveArtifacts();
+
+    if (type) {
+      results = results.filter(a => a.type === type);
+    }
+    if (query) {
+      const q = query.toLowerCase();
+      results = results.filter(a =>
+        a.content.toLowerCase().includes(q) ||
+        Object.values(a.metadata).some(v => v.toLowerCase().includes(q))
+      );
+    }
+
+    const maxResults = limit || 20;
+    results = results.slice(0, maxResults);
+
+    mcpLog(`  → ${results.length} results`);
     if (results.length === 0) {
       return { content: [{ type: 'text' as const, text: 'No artifacts found matching query.' }] };
     }
@@ -91,18 +120,37 @@ server.tool(
   'Get a compact overview of all stored session artifacts grouped by type. Use to see what information is available after context compaction.',
   {},
   async () => {
-    const summary = store.getSummary();
+    mcpLog(`CALL get_session_summary`);
 
-    if (summary.total === 0) {
+    const allArtifacts = ArtifactStore.getActiveArtifacts();
+
+    const byType: Record<string, number> = {};
+    const recentByType: Record<string, string[]> = {};
+
+    for (const a of allArtifacts) {
+      byType[a.type] = (byType[a.type] || 0) + 1;
+    }
+
+    for (const type of Object.keys(byType)) {
+      const ofType = allArtifacts.filter(a => a.type === type).slice(0, 5);
+      recentByType[type] = ofType.map(a => {
+        const preview = a.content.length > 200 ? a.content.slice(0, 200) + '...' : a.content;
+        return preview;
+      });
+    }
+
+    mcpLog(`  → ${allArtifacts.length} artifacts, types: ${Object.entries(byType).map(([t,n]) => `${n} ${t}`).join(', ')}`);
+
+    if (allArtifacts.length === 0) {
       return { content: [{ type: 'text' as const, text: 'No artifacts stored for this session.' }] };
     }
 
     const sections: string[] = [];
-    sections.push(`Total: ${summary.total} artifacts\n`);
+    sections.push(`Total: ${allArtifacts.length} artifacts\n`);
 
-    for (const [type, count] of Object.entries(summary.byType)) {
+    for (const [type, count] of Object.entries(byType)) {
       sections.push(`## ${type} (${count})`);
-      const recent = summary.recentByType[type] || [];
+      const recent = recentByType[type] || [];
       for (const preview of recent) {
         sections.push(`  - ${preview}`);
       }
