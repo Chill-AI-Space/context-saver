@@ -132,6 +132,13 @@ export class ArtifactStore {
     return this.getAll().length > 0;
   }
 
+  /** Rewrite all artifacts (used after enrichment adds descriptions) */
+  rewriteAll(artifacts: Artifact[]): void {
+    const content = artifacts.map(a => JSON.stringify(a)).join('\n') + '\n';
+    writeFileSync(this.artifactsPath, content);
+    this.cache = null;
+  }
+
   /** Deduplicate: don't store if same type+content exists recently */
   storeIfNew(type: ArtifactType, content: string, metadata: Record<string, string> = {}): Artifact | null {
     const existing = this.getAll();

@@ -28,6 +28,9 @@ interface HookInput {
   tool_input?: Record<string, any>;
   tool_output?: string;
   tool_exit_code?: number;
+  // Claude Code provides these for context
+  message_uuid?: string;
+  tool_use_id?: string;
 }
 
 // ── Regex patterns ──────────────────────────────────────────
@@ -136,11 +139,17 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
   // Combined text for entity extraction
   const allText = `${output} ${toolInput.command || ''} ${toolInput.content || ''} ${toolInput.description || ''}`;
 
+  // Context reference — helps LLM enrichment find the original conversation spot
+  const contextRef: Record<string, string> = {};
+  if (input.message_uuid) contextRef.message_uuid = input.message_uuid;
+  if (input.tool_use_id) contextRef.tool_use_id = input.tool_use_id;
+  contextRef.timestamp = String(Date.now());
+
   // ── File operations: Write, Edit, Read ──
   if (tool === 'Write' || tool === 'Edit' || tool === 'Read' || tool === 'MultiEdit') {
     const filePath = toolInput.file_path || toolInput.path || '';
     if (filePath) {
-      const meta: Record<string, string> = { tool };
+      const meta: Record<string, string> = { tool, ...contextRef };
 
       if (tool === 'Edit' && toolInput.old_string) {
         meta.action = 'edit';
@@ -187,7 +196,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
   if (tool === 'Bash') {
     const cmd = toolInput.command || '';
     if (cmd && cmd.length < 2000) {
-      const cmdMeta: Record<string, string> = { exit_code: String(exitCode ?? '?') };
+      const cmdMeta: Record<string, string> = { exit_code: String(exitCode ?? '?'), ...contextRef };
       if (toolInput.description) {
         cmdMeta.description = String(toolInput.description).slice(0, 200);
       }
@@ -221,7 +230,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     const urls = extractUrls(output);
     for (const url of urls.slice(0, 10)) {
       if (url.length > 500) continue;
-      artifacts.push({ type: 'url', content: url, metadata: { source_tool: tool } });
+      artifacts.push({ type: 'url', content: url, metadata: { source_tool: tool, ...contextRef } });
     }
   }
 
@@ -231,7 +240,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'contact',
       content: email,
-      metadata: { kind: 'email', source_tool: tool },
+      metadata: { kind: 'email', source_tool: tool, ...contextRef },
     });
   }
 
@@ -241,7 +250,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'contact',
       content: phone,
-      metadata: { kind: 'phone', source_tool: tool },
+      metadata: { kind: 'phone', source_tool: tool, ...contextRef },
     });
   }
 
@@ -251,7 +260,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'identifier',
       content: ticket,
-      metadata: { kind: 'ticket', source_tool: tool },
+      metadata: { kind: 'ticket', source_tool: tool, ...contextRef },
     });
   }
 
@@ -261,7 +270,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'identifier',
       content: ip,
-      metadata: { kind: 'ip_address', source_tool: tool },
+      metadata: { kind: 'ip_address', source_tool: tool, ...contextRef },
     });
   }
 
@@ -271,7 +280,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'identifier',
       content: key.masked,
-      metadata: { kind: 'api_key', service: key.type, source_tool: tool },
+      metadata: { kind: 'api_key', service: key.type, source_tool: tool, ...contextRef },
     });
   }
 
@@ -281,7 +290,7 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
     artifacts.push({
       type: 'identifier',
       content: id,
-      metadata: { kind: 'account_id', source_tool: tool },
+      metadata: { kind: 'account_id', source_tool: tool, ...contextRef },
     });
   }
 

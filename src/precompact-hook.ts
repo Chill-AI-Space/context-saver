@@ -1,11 +1,12 @@
 /**
  * PreCompact hook — fires before Claude's auto-compact.
- * 1. Outputs preservation instructions to stdout (added to compact prompt)
- * 2. Optionally extracts high-level artifacts via Gemini Flash
+ * 1. Enriches raw artifacts via Gemini Flash (adds descriptions)
+ * 2. Outputs preservation instructions to stdout (added to compact prompt)
  */
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ArtifactStore } from './mcp-server/store.ts';
+import { enrichArtifacts } from './enrichment.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
 const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
@@ -46,49 +47,65 @@ async function main() {
 
   debugLog(`PreCompact fired for session ${input.session_id.slice(0, 8)}`);
 
-  // Get artifact summary for context
+  // Step 1: Enrich artifacts with Gemini Flash
+  try {
+    const result = await enrichArtifacts(input.session_id, input.transcript_path);
+    debugLog(`Enrichment: ${result.enriched}/${result.total} enriched${result.error ? ` (error: ${result.error})` : ''}`);
+  } catch (err: any) {
+    debugLog(`Enrichment failed: ${err.message}`);
+  }
+
+  // Step 2: Build preservation instructions
   const store = new ArtifactStore(input.session_id);
   const summary = store.getSummary();
 
-  // Build preservation instructions based on what we know
   const instructions: string[] = [];
 
-  instructions.push('IMPORTANT additional preservation instructions from artifacts-mcp:');
+  instructions.push('IMPORTANT: Session artifacts are available via the "artifacts-mcp" MCP server.');
+  instructions.push('After compaction, immediately call get_session_summary to recover lost context.');
   instructions.push('');
 
   if (summary.total > 0) {
-    instructions.push(`Session has ${summary.total} stored artifacts available via the "query_artifacts" MCP tool.`);
-    instructions.push('After compaction, mention that artifacts are available for detailed recall.');
+    instructions.push(`${summary.total} artifacts stored: ${Object.entries(summary.byType).map(([t, n]) => `${n} ${t}`).join(', ')}`);
     instructions.push('');
   }
 
   instructions.push('Preserve with HIGH detail:');
-  instructions.push('- ALL file paths with their purpose (what was modified and why)');
-  instructions.push('- ALL error messages and stack traces verbatim');
-  instructions.push('- ALL code snippets with file path and line numbers');
+  instructions.push('- ALL file paths with purpose');
+  instructions.push('- ALL error messages verbatim');
+  instructions.push('- ALL contacts (names, emails, roles)');
   instructions.push('- ALL architectural decisions with rationale');
-  instructions.push('- ALL URLs, API endpoints, configuration values');
-  instructions.push('- ALL shell commands that produced important results');
-  instructions.push('- Variable names, function names, class names discussed');
-  instructions.push('');
-  instructions.push('For each file discussed, include: full path, key changes, and why.');
-  instructions.push('Keep the last 3-5 user messages verbatim or near-verbatim.');
+  instructions.push('- ALL URLs, credentials context, configuration');
+  instructions.push('- Keep last 3-5 user messages near-verbatim');
 
-  // If we have file_path artifacts, list them explicitly
+  // List enriched contacts
+  const contacts = store.query({ type: 'contact', limit: 20 });
+  if (contacts.length > 0) {
+    instructions.push('');
+    instructions.push('Contacts in this session:');
+    for (const c of contacts) {
+      const desc = c.metadata.description || c.metadata.kind || '';
+      instructions.push(`  - ${c.content}${desc ? ` — ${desc}` : ''}`);
+    }
+  }
+
+  // List file paths
   const filePaths = store.query({ type: 'file_path', limit: 30 });
   if (filePaths.length > 0) {
     instructions.push('');
-    instructions.push('Files referenced in this session (preserve these paths):');
-    const unique = [...new Set(filePaths.map(a => a.content))];
+    instructions.push('Files referenced:');
+    const unique = [...new Set(filePaths.map(a => {
+      const desc = a.metadata.description || '';
+      return desc ? `${a.content} — ${desc}` : a.content;
+    }))];
     for (const fp of unique.slice(0, 30)) {
       instructions.push(`  - ${fp}`);
     }
   }
 
   const output = instructions.join('\n');
-  debugLog(`Output ${output.length} chars, ${summary.total} artifacts, ${filePaths.length} file_paths`);
+  debugLog(`Output ${output.length} chars`);
 
-  // Output to stdout — becomes additional instructions for compact prompt
   process.stdout.write(output);
   process.exit(0);
 }
