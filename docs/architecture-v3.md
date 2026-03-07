@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-compact-by-parts v2 compresses old conversation chunks via Gemini, writes the compressed JSONL, kills Claude, and resumes. This approach has two fatal flaws:
+artifacts-mcp v2 compresses old conversation chunks via Gemini, writes the compressed JSONL, kills Claude, and resumes. This approach has two fatal flaws:
 
 1. **Crash on resume**: Claude CLI's TUI crashes with `_.reduce is not a function` when re-rendering MCP tool results after resume
 2. **Compression gets overwritten**: Claude operates in-memory; on resume it reconstructs messages from internal state and may revert our changes

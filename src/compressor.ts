@@ -41,7 +41,7 @@ function getApiConfig(config?: { geminiApiKey?: string }): { type: 'vertex'; tok
   }
 
   // 3. Key file
-  const keyPath = join(HOME, '.config', 'compact-by-parts', 'gemini-key.txt');
+  const keyPath = join(HOME, '.config', 'artifacts-mcp', 'gemini-key.txt');
   try {
     const key = readFileSync(keyPath, 'utf-8').trim();
     if (key) return { type: 'gemini', apiKey: key };
@@ -129,7 +129,7 @@ async function callGemini(
 
     if (res.status === 429 && attempt < retries) {
       const delay = (attempt + 1) * config.geminiRetryDelayMs;
-      process.stderr.write(`[compact-by-parts] Rate limited, retrying in ${delay / 1000}s...\n`);
+      process.stderr.write(`[artifacts-mcp] Rate limited, retrying in ${delay / 1000}s...\n`);
       await new Promise(r => setTimeout(r, delay));
       continue;
     }
@@ -155,7 +155,7 @@ export async function compressChunks(
   config: Config,
 ): Promise<CompressResult[]> {
   const apiConfig = getApiConfig(config as any);
-  process.stderr.write(`[compact-by-parts] Using ${apiConfig.type === 'vertex' ? 'Vertex AI' : 'Gemini API'}\n`);
+  process.stderr.write(`[artifacts-mcp] Using ${apiConfig.type === 'vertex' ? 'Vertex AI' : 'Gemini API'}\n`);
 
   const results: CompressResult[] = [];
 
@@ -181,7 +181,7 @@ export async function compressChunks(
           };
         } catch (err: any) {
           // On failure, keep original (fail-safe)
-          process.stderr.write(`[compact-by-parts] Compression failed for line ${chunk.lineIndex}: ${err.message}\n`);
+          process.stderr.write(`[artifacts-mcp] Compression failed for line ${chunk.lineIndex}: ${err.message}\n`);
           return {
             lineIndex: chunk.lineIndex,
             originalSize: contentStr.length,

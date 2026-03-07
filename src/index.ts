@@ -9,7 +9,7 @@ import type { CompressionLog } from './logger.ts';
 import { loadConfig } from './config.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
-const CONFIG_DIR = `${HOME}/.config/compact-by-parts`;
+const CONFIG_DIR = `${HOME}/.config/artifacts-mcp`;
 const PENDING_FILE = `${CONFIG_DIR}/pending-prompt.txt`;
 const SESSION_FILE = `${CONFIG_DIR}/pending-session.txt`;
 const TTY_FILE = `${CONFIG_DIR}/pending-tty.txt`;
@@ -99,7 +99,7 @@ function killParentClaude(log: (msg: string) => void): void {
     let pid = process.ppid;
     for (let i = 0; i < 5 && pid > 1; i++) {
       const args = execSync(`ps -o args= -p ${pid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
-      if (args.includes('claude') && !args.includes('compact-by-parts')) {
+      if (args.includes('claude') && !args.includes('artifacts-mcp')) {
         log(`Sending SIGTERM to Claude (PID ${pid})`);
         process.kill(pid, 'SIGTERM');
         // Escalate to SIGKILL if still alive after 3s
@@ -120,7 +120,7 @@ function killParentClaude(log: (msg: string) => void): void {
 
 export async function run(): Promise<void> {
   const config = loadConfig();
-  const log = (msg: string) => process.stderr.write(`[compact-by-parts] ${msg}\n`);
+  const log = (msg: string) => process.stderr.write(`[artifacts-mcp] ${msg}\n`);
 
   // 0. Kill switch — skip if disabled
   const enabledFile = `${CONFIG_DIR}/enabled`;

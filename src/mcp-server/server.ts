@@ -16,7 +16,7 @@ if (cleaned > 0) {
 }
 
 const server = new McpServer({
-  name: 'compact-by-parts-artifacts',
+  name: 'artifacts-mcp',
   version: '1.0.0',
 });
 

@@ -14,7 +14,7 @@ WORK_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$WORK_DIR"
 
 echo ""
-echo -e "${BOLD}=== compact-by-parts: Resume Test ===${NC}"
+echo -e "${BOLD}=== artifacts-mcp: Resume Test ===${NC}"
 echo ""
 
 # ─────────────────────────────────────────────

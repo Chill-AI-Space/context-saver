@@ -19,13 +19,13 @@ async function main() {
     if (input.session_id) {
       const store = new ArtifactStore(input.session_id);
       store.markEnded();
-      process.stderr.write(`[compact-by-parts] Session ${input.session_id.slice(0, 8)} ended — artifacts expire in 24h\n`);
+      process.stderr.write(`[artifacts-mcp] Session ${input.session_id.slice(0, 8)} ended — artifacts expire in 24h\n`);
     }
 
     // Also clean up any expired sessions
     const cleaned = ArtifactStore.cleanup();
     if (cleaned > 0) {
-      process.stderr.write(`[compact-by-parts] Cleaned up ${cleaned} expired session(s)\n`);
+      process.stderr.write(`[artifacts-mcp] Cleaned up ${cleaned} expired session(s)\n`);
     }
   } catch {}
 

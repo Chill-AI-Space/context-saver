@@ -111,11 +111,11 @@ export const DEFAULT_CONFIG: Config = {
   cooldownMinutes: 2,
   // Keep backup of original JSONL before compression
   backupEnabled: true,
-  logsDir: `${HOME}/.config/compact-by-parts/logs`,
-  backupsDir: `${HOME}/.config/compact-by-parts/backups`,
+  logsDir: `${HOME}/.config/artifacts-mcp/logs`,
+  backupsDir: `${HOME}/.config/artifacts-mcp/backups`,
 };
 
-export const CONFIG_PATH = `${HOME}/.config/compact-by-parts/config.json`;
+export const CONFIG_PATH = `${HOME}/.config/artifacts-mcp/config.json`;
 
 export function loadConfig(): Config {
   try {
@@ -135,7 +135,7 @@ export function printConfig(): void {
   } catch {}
 
   const w = process.stdout.write.bind(process.stdout);
-  w('\n compact-by-parts configuration\n');
+  w('\n artifacts-mcp configuration\n');
   w(`  Config file: ${CONFIG_PATH}\n\n`);
 
   const sections: { title: string; keys: (keyof Config)[] }[] = [

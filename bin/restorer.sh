@@ -3,7 +3,7 @@
 # Finds the terminal tab where claude was running and resumes the session there.
 # If cclaude.sh wrapper is active, it handles resume — daemon skips.
 
-CONFIG_DIR="$HOME/.config/compact-by-parts"
+CONFIG_DIR="$HOME/.config/artifacts-mcp"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 TTY_FILE="$CONFIG_DIR/pending-tty.txt"
@@ -79,7 +79,7 @@ PROMPT_FOR_SHELL=$(printf '%s' "$PROMPT" | sed "s/'/'\\\\''/g")
 RESUME_CMD="$RESUME_CMD -p '${PROMPT_FOR_SHELL}'"
 
 # Build a visible status banner that shows in the terminal before claude starts
-BANNER="echo ''; echo '  ↻ compact-by-parts: resuming session...'; echo '  Session: ${SESSION:0:8}...'; echo '  Prompt preserved ($(echo -n "$PROMPT" | wc -c | tr -d ' ') chars)'; echo ''"
+BANNER="echo ''; echo '  ↻ artifacts-mcp: resuming session...'; echo '  Session: ${SESSION:0:8}...'; echo '  Prompt preserved ($(echo -n "$PROMPT" | wc -c | tr -d ' ') chars)'; echo ''"
 FULL_CMD="${BANNER}; ${RESUME_CMD}"
 
 log "Command:  $RESUME_CMD"

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { Artifact, ArtifactType, SessionMeta } from './types.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
-const SESSIONS_DIR = join(HOME, '.config', 'compact-by-parts', 'sessions');
+const SESSIONS_DIR = join(HOME, '.config', 'artifacts-mcp', 'sessions');
 const TTL_HOURS = 24;
 
 export class ArtifactStore {

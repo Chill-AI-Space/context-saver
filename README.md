@@ -1,329 +1,179 @@
-# compact-by-parts
+# artifacts-mcp
 
-Smart context compression for Claude Code. Prevents lossy auto-compact by compressing old conversation chunks via Gemini while preserving information relevant to your recent work.
+Session artifacts for Claude Code. Captures important context (file paths, errors, commands, URLs) during your session and makes it queryable after auto-compact.
 
-## Why
+## Problem
 
-When context grows too large, Claude Code silently runs "auto-compact" which destroys important context — file contents, debugging history, architectural decisions. **compact-by-parts** compresses selectively: old, fat chunks get compressed via Gemini, recent context stays intact. Your session continues seamlessly.
+When context grows too large, Claude Code runs "auto-compact" — an in-memory summarization that loses details: file paths, error messages, code snippets, architectural decisions. You end up re-explaining things Claude already knew.
+
+## Solution
+
+**artifacts-mcp** works in three layers:
+
+1. **PostToolUse hook** — after every tool call, extracts artifacts (file paths, commands, errors, URLs) and stores them to disk
+2. **PreCompact hook** — when auto-compact fires, injects preservation instructions into the compact prompt
+3. **MCP server** — gives Claude tools to query stored artifacts after compaction
+
+```
+You work normally
+       |
+       v
+ Every tool call --> PostToolUse hook extracts artifacts
+                     (file paths, commands, errors, URLs)
+                     Stored to ~/.config/artifacts-mcp/sessions/
+       |
+       v
+ Context fills up --> Claude auto-compact fires
+                      PreCompact hook adds preservation instructions
+       |
+       v
+ After compact --> Claude can query_artifacts via MCP
+                   Recovers file paths, errors, decisions lost in compact
+```
+
+No kill, no resume, no JSONL modification. Works with Claude's native auto-compact.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/user/compact-by-parts.git ~/compact-by-parts
-cd ~/compact-by-parts
+git clone https://github.com/user/artifacts-mcp.git ~/artifacts-mcp
+cd ~/artifacts-mcp
+npm install
 bin/cbp install
 source ~/.zshrc
 ```
 
-That's it. The installer:
-1. Checks prerequisites (Node 22+, Claude CLI, Gemini API)
-2. Registers the hook in `~/.claude/settings.json`
-3. Sets up `claude` alias → wrapper script (for seamless resume)
-4. Adds `bin/` to PATH (so `cbp` works from anywhere)
-5. Creates kill switch file (`~/.config/compact-by-parts/enabled`)
-6. Runs 10 verification checks
+Then restart Claude Code for the MCP server to activate.
 
-## How it works
+### What the installer does
 
-```
-You type a prompt
-       |
-       v
- Hook fires (UserPromptSubmit)
-       |
-       +-- Context below threshold --> pass through (zero delay)
-       |
-       +-- Context above threshold:
-             1. Back up session JSONL
-             2. Compress fat chunks via Gemini
-             3. Write compressed JSONL (atomic)
-             4. Kill Claude, save your prompt
-             5. Wrapper auto-resumes with saved prompt
-             --> You continue as if nothing happened
-```
-
-**Your prompt is never lost.** Saved to disk before compression starts. If anything fails, the hook falls through silently.
+1. Checks prerequisites (Node 22+, Claude CLI)
+2. Registers 3 hooks in `~/.claude/settings.json` (PostToolUse, PreCompact, SessionEnd)
+3. Registers MCP server in `~/.claude.json`
+4. Sets up `claude` alias → wrapper script (sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)
+5. Adds `bin/` to PATH (so `cbp` works from anywhere)
+6. Runs 12 verification checks
 
 ## Prerequisites
 
 - **Node.js 22+** (for `--experimental-strip-types`)
 - **Claude Code CLI** (`claude` command)
-- **Gemini API access** — one of the options below
-
-### Gemini API setup
-
-**Option A — API key (easiest, recommended for most users):**
-
-Get a free key from https://aistudio.google.com/apikey, then:
-
-```bash
-cbp set-key YOUR_KEY_HERE
-```
-
-The key is saved to `~/.config/compact-by-parts/config.json` and verified automatically.
-
-**Option B — Environment variable:**
-
-```bash
-export GEMINI_API_KEY="YOUR_KEY_HERE"
-```
-
-**Option C — Google Cloud ADC (higher rate limits, needs gcloud):**
-
-```bash
-gcloud auth application-default login \
-  --scopes="https://www.googleapis.com/auth/cloud-platform"
-```
 
 ## CLI tool: `cbp`
 
-All management through one command: `bin/cbp`
-
-### Setup
-
 | Command | What it does |
 |---------|-------------|
-| `cbp install` | Register hook, set up alias, check prerequisites, verify |
-| `cbp uninstall` | Remove hook and alias |
-| `cbp verify` | Run 10 installation checks |
-
-### Control
-
-| Command | What it does |
-|---------|-------------|
-| `cbp enable` | Turn on compression (creates kill switch file) |
-| `cbp disable` | Turn off — hook passes through silently |
-| `cbp status` | Show state: enabled, hook, alias, API, stats |
-
-### API
-
-| Command | What it does |
-|---------|-------------|
-| `cbp set-key <key>` | Save Gemini API key to config (easiest setup) |
-
-### Operations
-
-| Command | What it does |
-|---------|-------------|
-| `cbp compress <session-id>` | Manually compress a session |
-| `cbp restore [session-id]` | Restore session from backup (lists available if no ID) |
-| `cbp cleanup` | Remove stale lock/pending files |
+| `cbp install` | Register hooks, MCP server, set up alias, verify |
+| `cbp uninstall` | Remove hooks, MCP server, alias |
+| `cbp verify` | Run 12 installation checks |
+| `cbp enable` | Turn on artifact extraction |
+| `cbp disable` | Turn off (hooks pass through silently) |
+| `cbp status` | Show state: hooks, MCP, sessions, artifact counts |
+| `cbp set-key <key>` | Save Gemini API key to config |
 | `cbp config` | Show current configuration |
-| `cbp test` | Run automated resume test |
+| `cbp cleanup` | Remove stale files, expired sessions |
 
-### Examples
+## How it works
 
-```bash
-# Check everything is working
-cbp status
+### Artifact extraction (PostToolUse)
 
-# Something broke? Restore the session
-cbp restore f7a5238a
+Runs after every tool call. No LLM, pure parsing — fast:
 
-# Compression stuck? Clear stale files
-cbp cleanup
+| Tool | Extracted |
+|------|-----------|
+| `Write`, `Edit`, `Read` | file_path + config detection |
+| `Bash` | command, error (if exit ≠ 0) |
+| `Glob`, `Grep` | discovered file_paths |
+| Any tool | URLs from output |
 
-# Don't want compression for a while
-cbp disable
+Artifacts are stored in `~/.config/artifacts-mcp/sessions/<session-id>.jsonl`.
 
-# Re-enable later
-cbp enable
-```
+### Preservation instructions (PreCompact)
+
+When Claude's auto-compact fires, the PreCompact hook outputs additional instructions that get added to the compact prompt:
+- Lists all stored artifact counts
+- Enumerates file paths referenced in the session
+- Instructs Claude to preserve file paths, errors, code snippets, decisions
+
+### MCP tools (after compact)
+
+After compaction, Claude has 3 tools to recover lost context:
+
+| Tool | Description |
+|------|-------------|
+| `store_artifact` | Manually store important info (decisions, code snippets) |
+| `query_artifacts` | Search artifacts by type and/or text query |
+| `get_session_summary` | Overview of all artifacts grouped by type |
+
+### Auto-compact tuning
+
+The wrapper script (`cclaude.sh`) sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` to trigger auto-compact earlier (default: 50% of effective window ≈ 90K tokens). This gives more room for the compacted summary. Configurable via `autoCompactPercent` in config.json.
 
 ## Configuration
 
-All settings in `~/.config/compact-by-parts/config.json`. Create this file to override defaults:
-
-```bash
-# View current config with sources
-cbp config
-```
-
-### Key settings
+`~/.config/artifacts-mcp/config.json` — create to override defaults:
 
 ```jsonc
 {
-  // When to trigger (% of 200K context window)
-  "contextThresholdPercent": 50,
-
-  // Minimum chunk size to compress (chars)
-  "minChunkSizeChars": 10000,
-
-  // Keep last N messages untouched
-  "skipLastNMessages": 5,
-
-  // Target compression ratio (0.2 = keep ~20%)
-  "targetCompressionRatio": 0.2,
-
-  // Gemini model for compression
-  "geminiModel": "gemini-2.0-flash",
-
-  // Parallel API calls
-  "maxConcurrentCompressions": 3,
-
-  // Cooldown between compressions (minutes)
-  "cooldownMinutes": 2
+  // Trigger auto-compact at this % of effective window (default 50)
+  "autoCompactPercent": 50
 }
 ```
 
-### Presets
+## Debug logging
 
-**Aggressive** — compress early, compress hard:
-```json
-{ "contextThresholdPercent": 30, "targetCompressionRatio": 0.15, "minChunkSizeChars": 5000 }
-```
-
-**Conservative** — only when nearly full:
-```json
-{ "contextThresholdPercent": 80, "targetCompressionRatio": 0.4, "skipLastNMessages": 10 }
-```
-
-## Safety
-
-- **No prompt loss**: saved to disk before compression
-- **Atomic writes**: JSONL written to `.tmp` then renamed
-- **Backups**: original JSONL backed up before modification
-- **Kill switch**: `cbp disable` instantly turns off without uninstalling
-- **Fail-safe**: any error → silent pass-through, no blocked prompts
-- **Cooldown**: per-session cooldown prevents re-triggering
-- **Content preservation**: tool_use blocks never modified, content types preserved (string stays string, array stays array)
-
-## Restoring a session
-
-If compression breaks a session:
+When launched via `cclaude.sh` (the alias), debug logging is enabled automatically:
 
 ```bash
-# List available backups
-cbp restore
+# Artifact extraction log
+tail -f ~/.config/artifacts-mcp/logs/extractor.log
 
-# Restore specific session (first 8 chars of ID is enough)
-cbp restore f7a5238a
-
-# Then resume
-cd ~/your-project && claude --resume 'f7a5238a-...' --dangerously-skip-permissions
+# PreCompact hook log
+tail -f ~/.config/artifacts-mcp/logs/precompact.log
 ```
 
-## Troubleshooting
+## Session lifecycle
 
-### Hook doesn't trigger
-```bash
-cbp verify    # Run all checks
-cbp status    # Check enabled state
-```
-
-### "Failed to get access token from gcloud ADC"
-```bash
-gcloud auth application-default login
-```
-
-### Claude stops but doesn't resume
-The wrapper alias isn't active:
-```bash
-type claude              # Should show cclaude.sh path
-source ~/.zshrc          # Reload alias
-```
-
-### Compression stuck / lock file
-```bash
-cbp cleanup              # Remove stale files
-```
-
-### Want to disable temporarily
-```bash
-cbp disable              # Instant, no uninstall needed
-cbp enable               # Turn back on
-```
+1. **Session starts** → MCP server spawns (stdio), PostToolUse hook active
+2. **Tool calls** → artifacts extracted and stored to session JSONL
+3. **Auto-compact fires** → PreCompact adds instructions, Claude summarizes
+4. **After compact** → Claude queries artifacts via MCP tools
+5. **Session ends** → SessionEnd hook marks session, starts 24h TTL
+6. **24h later** → session artifacts auto-cleaned
 
 ## File structure
 
 ```
-compact-by-parts/
+artifacts-mcp/
   bin/
-    cbp                 -- CLI tool (install, manage, verify, restore)
-    compact-by-parts.js -- hook entry point
-    cclaude.sh          -- wrapper for seamless resume
-    restorer.sh         -- launchd daemon for resume (alternative to wrapper)
+    cbp                    -- CLI tool (install, manage, verify)
+    cclaude.sh             -- wrapper: sets AUTOCOMPACT_PCT, debug env
+    artifacts-server.js    -- MCP server entry point
   src/
-    index.ts            -- main: threshold check -> compress -> kill -> resume
-    session-finder.ts   -- finds active JSONL by CWD
-    context-analyzer.ts -- parses JSONL, finds fat chunks
-    compressor.ts       -- Gemini API calls (Vertex AI or API key)
-    jsonl-editor.ts     -- atomic JSONL modification
-    compress-session.ts -- standalone compressor (no kill/resume)
-    logger.ts           -- compression logs
-    config.ts           -- config loading, defaults
+    artifact-extractor.ts  -- PostToolUse hook: extracts artifacts
+    precompact-hook.ts     -- PreCompact hook: preservation instructions
+    session-end-hook.ts    -- SessionEnd hook: TTL management
+    config.ts              -- config loading, defaults
+    mcp-server/
+      server.ts            -- MCP server (store, query, summary tools)
+      store.ts             -- ArtifactStore: JSONL-based per-session storage
+      types.ts             -- TypeScript types
 ```
 
 ## Runtime files
 
-| File | Purpose | Lifetime |
+| Path | Purpose | Lifetime |
 |------|---------|----------|
-| `~/.config/compact-by-parts/enabled` | Kill switch | Permanent until disabled |
-| `~/.config/compact-by-parts/config.json` | User configuration | Permanent |
-| `~/.config/compact-by-parts/cooldowns/<id>.txt` | Per-session cooldown | Auto-expires |
-| `~/.config/compact-by-parts/backups/*.jsonl` | Original JSONL backups | Permanent |
-| `~/.config/compact-by-parts/logs/*.json` | Compression logs | Permanent |
-| `~/.config/compact-by-parts/compressing.lock` | Prevents parallel compression | Deleted after compression |
-| `~/.config/compact-by-parts/pending-*.txt` | Resume state files | Deleted after resume |
-
-## Manual setup (without `cbp install`)
-
-If you prefer to set things up manually:
-
-### 1. Register the hook
-
-Add to `~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node --experimental-strip-types /FULL/PATH/TO/compact-by-parts/bin/compact-by-parts.js",
-            "timeout": 120000
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-If you already have `UserPromptSubmit` hooks, add the entry to the existing `hooks` array.
-
-> Use the **full absolute path**. Relative paths won't work because the hook runs from Claude's CWD.
-
-> The `timeout` must be high enough for Gemini compression (120000ms = 2 minutes).
-
-### 2. Set up the wrapper
-
-```bash
-# Add to ~/.zshrc (or ~/.bashrc)
-alias claude="/FULL/PATH/TO/compact-by-parts/bin/cclaude.sh"
-export PATH="/FULL/PATH/TO/compact-by-parts/bin:$PATH"
-source ~/.zshrc
-```
-
-### 3. Enable
-
-```bash
-mkdir -p ~/.config/compact-by-parts
-touch ~/.config/compact-by-parts/enabled
-```
-
-### 4. Verify
-
-```bash
-cbp verify
-```
+| `~/.config/artifacts-mcp/sessions/<id>.jsonl` | Session artifacts | 24h after session end |
+| `~/.config/artifacts-mcp/sessions/<id>.meta.json` | Session metadata | 24h after session end |
+| `~/.config/artifacts-mcp/config.json` | User configuration | Permanent |
+| `~/.config/artifacts-mcp/enabled` | Kill switch | Until disabled |
+| `~/.config/artifacts-mcp/logs/*.log` | Debug logs | Permanent |
 
 ## Uninstall
 
 ```bash
 cbp uninstall
-# Optionally remove data:
-rm -rf ~/.config/compact-by-parts
+# Optionally remove all data:
+rm -rf ~/.config/artifacts-mcp
 ```

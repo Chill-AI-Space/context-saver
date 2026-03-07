@@ -3,8 +3,21 @@
  * 1. Outputs preservation instructions to stdout (added to compact prompt)
  * 2. Optionally extracts high-level artifacts via Gemini Flash
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { ArtifactStore } from './mcp-server/store.ts';
+
+const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
+const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
+
+function debugLog(msg: string): void {
+  if (process.env.ARTIFACTS_MCP_DEBUG !== '1') return;
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    const ts = new Date().toISOString();
+    appendFileSync(join(LOG_DIR, 'precompact.log'), `[${ts}] ${msg}\n`);
+  } catch {}
+}
 
 interface HookInput {
   session_id: string;
@@ -31,6 +44,8 @@ async function main() {
 
   if (input.hook_event_name !== 'PreCompact') process.exit(0);
 
+  debugLog(`PreCompact fired for session ${input.session_id.slice(0, 8)}`);
+
   // Get artifact summary for context
   const store = new ArtifactStore(input.session_id);
   const summary = store.getSummary();
@@ -38,7 +53,7 @@ async function main() {
   // Build preservation instructions based on what we know
   const instructions: string[] = [];
 
-  instructions.push('IMPORTANT additional preservation instructions from compact-by-parts:');
+  instructions.push('IMPORTANT additional preservation instructions from artifacts-mcp:');
   instructions.push('');
 
   if (summary.total > 0) {
@@ -70,8 +85,11 @@ async function main() {
     }
   }
 
+  const output = instructions.join('\n');
+  debugLog(`Output ${output.length} chars, ${summary.total} artifacts, ${filePaths.length} file_paths`);
+
   // Output to stdout — becomes additional instructions for compact prompt
-  process.stdout.write(instructions.join('\n'));
+  process.stdout.write(output);
   process.exit(0);
 }
 

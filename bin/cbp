@@ -1,27 +1,26 @@
 #!/bin/bash
-# compact-by-parts CLI — install, manage, verify, restore
+# artifacts-mcp CLI — install, manage, verify
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
-CONFIG_DIR="$HOME/.config/compact-by-parts"
+CONFIG_DIR="$HOME/.config/artifacts-mcp"
 SETTINGS="$HOME/.claude/settings.json"
-HOOK_CMD="node --experimental-strip-types ${REPO_DIR}/bin/compact-by-parts.js"
 ENABLED_FILE="$CONFIG_DIR/enabled"
 
 CYAN='\033[0;36m'; GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[0;33m'; NC='\033[0m'; BOLD='\033[1m'; DIM='\033[2m'
 
-info()  { echo -e "${CYAN}[cbp]${NC} $1"; }
+info()  { echo -e "${CYAN}[artifacts-mcp]${NC} $1"; }
 ok()    { echo -e "${GREEN}  ✓${NC} $1"; }
 fail()  { echo -e "${RED}  ✗${NC} $1"; }
 warn()  { echo -e "${YELLOW}  !${NC} $1"; }
 
 # ─────────────────────────────────────────────────────────────
-# install — register hook, set up alias, create config dir
+# install — register hooks, MCP server, set up alias
 # ─────────────────────────────────────────────────────────────
 cmd_install() {
   echo ""
-  echo -e "${BOLD}compact-by-parts — install${NC}"
+  echo -e "${BOLD}artifacts-mcp — install${NC}"
   echo ""
 
   # Check prerequisites
@@ -40,41 +39,32 @@ cmd_install() {
   fi
   ok "Claude Code CLI found"
 
-  # Check Gemini API access
-  info "Checking Gemini API access..."
-  GEMINI_OK=false
-  if gcloud auth application-default print-access-token &>/dev/null; then
-    ok "Vertex AI (gcloud ADC)"
-    GEMINI_OK=true
-  elif [ -n "${GEMINI_API_KEY:-}" ]; then
-    ok "GEMINI_API_KEY env var"
-    GEMINI_OK=true
-  elif [ -f "$CONFIG_DIR/gemini-key.txt" ]; then
-    ok "Gemini key file"
-    GEMINI_OK=true
-  fi
+  # Create config directory
+  mkdir -p "$CONFIG_DIR"
+  mkdir -p "$CONFIG_DIR/sessions"
+  mkdir -p "$CONFIG_DIR/logs"
 
-  # Check config.json for API key
-  if [ "$GEMINI_OK" = false ] && [ -f "$CONFIG_DIR/config.json" ]; then
-    if node -e "const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8')); process.exit(c.geminiApiKey ? 0 : 1)" 2>/dev/null; then
-      ok "Gemini API key in config.json"
-      GEMINI_OK=true
+  # Migrate from old config dir if exists
+  OLD_CONFIG_DIR="$HOME/.config/compact-by-parts"
+  if [ -d "$OLD_CONFIG_DIR" ] && [ "$OLD_CONFIG_DIR" != "$CONFIG_DIR" ]; then
+    info "Migrating config from compact-by-parts..."
+    if [ -f "$OLD_CONFIG_DIR/config.json" ] && [ ! -f "$CONFIG_DIR/config.json" ]; then
+      cp "$OLD_CONFIG_DIR/config.json" "$CONFIG_DIR/config.json"
+      ok "Migrated config.json"
+    fi
+    if [ -f "$OLD_CONFIG_DIR/enabled" ]; then
+      touch "$ENABLED_FILE"
     fi
   fi
 
-  if [ "$GEMINI_OK" = false ]; then
-    warn "No Gemini API access found. Set up one of:"
-    echo "    1. cbp set-key YOUR_KEY            (easiest)"
-    echo "    2. export GEMINI_API_KEY=your-key   (env variable)"
-    echo "    3. gcloud auth application-default login (Vertex AI)"
-    echo ""
-    echo -e "    ${DIM}Get a key from: https://aistudio.google.com/apikey${NC}"
-    echo ""
-    echo -e "    ${YELLOW}Continuing install without Gemini — you can add a key later with: cbp set-key${NC}"
+  # Install npm dependencies
+  info "Installing dependencies..."
+  if [ ! -d "$REPO_DIR/node_modules" ] || [ ! -d "$REPO_DIR/node_modules/@modelcontextprotocol" ]; then
+    (cd "$REPO_DIR" && npm install --silent 2>/dev/null)
+    ok "Dependencies installed"
+  else
+    ok "Dependencies already installed"
   fi
-
-  # Create config directory
-  mkdir -p "$CONFIG_DIR"
 
   # Register hooks in settings.json
   info "Registering hooks in settings.json..."
@@ -88,11 +78,13 @@ const fs = require('fs');
 const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
 if (!settings.hooks) settings.hooks = {};
 
-function ensureHook(event, command, timeout) {
+function setHook(event, command, timeout) {
   if (!settings.hooks[event]) settings.hooks[event] = [{ hooks: [] }];
   const hooks = settings.hooks[event][0].hooks;
-  // Remove old compact-by-parts hooks for this event
-  settings.hooks[event][0].hooks = hooks.filter(h => !h.command?.includes('compact-by-parts'));
+  // Remove old hooks (both compact-by-parts and artifacts-mcp)
+  settings.hooks[event][0].hooks = hooks.filter(h =>
+    !h.command?.includes('compact-by-parts') && !h.command?.includes('artifacts-mcp') && !h.command?.includes('artifact-extractor')
+  );
   settings.hooks[event][0].hooks.push({ type: 'command', command, timeout });
 }
 
@@ -100,13 +92,13 @@ const repo = '${REPO_DIR}';
 const node = '${NODE_CMD}';
 
 // PostToolUse: extract artifacts (fast, no LLM)
-ensureHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000);
+setHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000);
 
 // PreCompact: inject preservation instructions
-ensureHook('PreCompact', node + ' ' + repo + '/src/precompact-hook.ts', 10000);
+setHook('PreCompact', node + ' ' + repo + '/src/precompact-hook.ts', 10000);
 
 // SessionEnd: mark session ended (24h TTL)
-ensureHook('SessionEnd', node + ' ' + repo + '/src/session-end-hook.ts', 5000);
+setHook('SessionEnd', node + ' ' + repo + '/src/session-end-hook.ts', 5000);
 
 fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
 "
@@ -121,7 +113,10 @@ let config = {};
 try { config = JSON.parse(fs.readFileSync('$CLAUDE_JSON', 'utf-8')); } catch {}
 if (!config.mcpServers) config.mcpServers = {};
 
-config.mcpServers['compact-by-parts-artifacts'] = {
+// Remove old name if exists
+delete config.mcpServers['compact-by-parts-artifacts'];
+
+config.mcpServers['artifacts-mcp'] = {
   type: 'stdio',
   command: 'node',
   args: ['--experimental-strip-types', '${REPO_DIR}/src/mcp-server/server.ts'],
@@ -130,7 +125,7 @@ config.mcpServers['compact-by-parts-artifacts'] = {
 
 fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
 "
-  ok "MCP server registered in ~/.claude.json"
+  ok "MCP server 'artifacts-mcp' registered in ~/.claude.json"
 
   # Set up shell alias
   info "Setting up shell alias..."
@@ -138,15 +133,17 @@ fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
   SHELL_RC="$HOME/.zshrc"
   [ -f "$HOME/.bashrc" ] && [ ! -f "$HOME/.zshrc" ] && SHELL_RC="$HOME/.bashrc"
 
-  # Remove old aliases (context-saver, old paths)
-  if grep -q "cclaude.sh" "$SHELL_RC" 2>/dev/null; then
-    # Update existing alias
+  # Remove old aliases (context-saver, compact-by-parts, old paths)
+  if grep -q "cclaude.sh\|compact-by-parts\|context-saver" "$SHELL_RC" 2>/dev/null; then
     sed -i '' '/cclaude\.sh/d' "$SHELL_RC"
     sed -i '' '/context-saver.*cclaude/d' "$SHELL_RC"
+    sed -i '' '/compact-by-parts.*cclaude/d' "$SHELL_RC"
+    sed -i '' '/# compact-by-parts/d' "$SHELL_RC"
+    sed -i '' '/# context-saver/d' "$SHELL_RC"
   fi
 
   echo "" >> "$SHELL_RC"
-  echo "# compact-by-parts: seamless context compression for Claude Code" >> "$SHELL_RC"
+  echo "# artifacts-mcp: session artifacts for Claude Code" >> "$SHELL_RC"
   echo "$ALIAS_LINE" >> "$SHELL_RC"
   echo "export PATH=\"${REPO_DIR}/bin:\$PATH\"" >> "$SHELL_RC"
   ok "Alias and PATH added to $SHELL_RC"
@@ -154,7 +151,7 @@ fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
 
   # Enable
   touch "$ENABLED_FILE"
-  ok "Enabled (kill switch ON)"
+  ok "Enabled"
 
   echo ""
   info "Running verification..."
@@ -165,81 +162,102 @@ fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
   echo ""
   echo "  Next steps:"
   echo "    1. source $SHELL_RC"
-  echo "    2. Start Claude: claude --dangerously-skip-permissions"
+  echo "    2. Restart Claude Code for MCP server to activate"
+  echo "    3. Start: claude --dangerously-skip-permissions"
+  echo ""
+  echo "  How it works:"
+  echo "    - PostToolUse hook extracts artifacts (file paths, errors, commands, URLs)"
+  echo "    - Artifacts stored in ~/.config/artifacts-mcp/sessions/"
+  echo "    - After auto-compact, Claude can query lost context via MCP tools"
+  echo "    - PreCompact hook adds preservation instructions to compact prompt"
   echo ""
   echo "  Commands:"
   echo "    cbp status    — show current state"
-  echo "    cbp enable    — turn on compression"
-  echo "    cbp disable   — turn off (hook passes through silently)"
-  echo "    cbp restore   — restore a session from backup"
+  echo "    cbp enable    — turn on artifact extraction"
+  echo "    cbp disable   — turn off (hooks pass through silently)"
   echo "    cbp verify    — run checks"
-  echo "    cbp compress  — manually compress a session"
-  echo "    cbp uninstall — remove everything"
+  echo "    cbp set-key   — save Gemini API key"
+  echo "    cbp config    — show configuration"
   echo ""
 }
 
 # ─────────────────────────────────────────────────────────────
-# uninstall — remove hook, alias, optionally data
+# uninstall — remove hooks, MCP server, alias
 # ─────────────────────────────────────────────────────────────
 cmd_uninstall() {
   echo ""
-  echo -e "${BOLD}compact-by-parts — uninstall${NC}"
+  echo -e "${BOLD}artifacts-mcp — uninstall${NC}"
   echo ""
 
-  # Remove hook from settings.json
-  info "Removing hook from settings.json..."
-  if [ -f "$SETTINGS" ] && grep -q "compact-by-parts" "$SETTINGS"; then
+  # Remove hooks from settings.json
+  info "Removing hooks from settings.json..."
+  if [ -f "$SETTINGS" ]; then
     node -e "
 const fs = require('fs');
 const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
-if (settings.hooks?.UserPromptSubmit) {
-  for (const group of settings.hooks.UserPromptSubmit) {
-    if (group.hooks) {
-      group.hooks = group.hooks.filter(h => !h.command?.includes('compact-by-parts'));
+if (settings.hooks) {
+  for (const [event, groups] of Object.entries(settings.hooks)) {
+    for (const group of groups) {
+      if (group.hooks) {
+        group.hooks = group.hooks.filter(h =>
+          !h.command?.includes('compact-by-parts') && !h.command?.includes('artifacts-mcp') && !h.command?.includes('artifact-extractor')
+        );
+      }
     }
   }
 }
 fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
 "
-    ok "Hook removed"
-  else
-    ok "Hook not found (already removed)"
+    ok "Hooks removed"
+  fi
+
+  # Remove MCP server
+  info "Removing MCP server..."
+  CLAUDE_JSON="$HOME/.claude.json"
+  if [ -f "$CLAUDE_JSON" ]; then
+    node -e "
+const fs = require('fs');
+const config = JSON.parse(fs.readFileSync('$CLAUDE_JSON', 'utf-8'));
+delete config.mcpServers?.['artifacts-mcp'];
+delete config.mcpServers?.['compact-by-parts-artifacts'];
+fs.writeFileSync('$CLAUDE_JSON', JSON.stringify(config, null, 2) + '\n');
+"
+    ok "MCP server removed"
   fi
 
   # Remove alias and PATH
   info "Removing shell alias and PATH..."
   for rc in "$HOME/.zshrc" "$HOME/.bashrc"; do
-    if [ -f "$rc" ] && grep -q "compact-by-parts" "$rc"; then
+    if [ -f "$rc" ] && grep -q "artifacts-mcp\|compact-by-parts" "$rc"; then
+      sed -i '' '/artifacts-mcp/d' "$rc"
       sed -i '' '/compact-by-parts/d' "$rc"
       ok "Removed from $rc"
     fi
   done
 
-  # Disable
   rm -f "$ENABLED_FILE"
   ok "Disabled"
 
-  # Ask about data
   echo ""
   echo "  Config and data are in: $CONFIG_DIR"
   echo "  To remove everything: rm -rf $CONFIG_DIR"
   echo ""
-  echo -e "${GREEN}Uninstalled.${NC} Restart your shell or run: source ~/.zshrc"
+  echo -e "${GREEN}Uninstalled.${NC} Restart Claude Code and your shell."
   echo ""
 }
 
 # ─────────────────────────────────────────────────────────────
-# enable / disable — flip the kill switch
+# enable / disable
 # ─────────────────────────────────────────────────────────────
 cmd_enable() {
   mkdir -p "$CONFIG_DIR"
   touch "$ENABLED_FILE"
-  ok "Enabled — compression will trigger when context exceeds threshold"
+  ok "Enabled — artifacts will be extracted from tool calls"
 }
 
 cmd_disable() {
   rm -f "$ENABLED_FILE"
-  ok "Disabled — hook will pass through silently"
+  ok "Disabled — hooks will pass through silently"
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -247,7 +265,7 @@ cmd_disable() {
 # ─────────────────────────────────────────────────────────────
 cmd_status() {
   echo ""
-  echo -e "${BOLD}compact-by-parts — status${NC}"
+  echo -e "${BOLD}artifacts-mcp — status${NC}"
   echo ""
 
   # Enabled?
@@ -257,11 +275,19 @@ cmd_status() {
     warn "Disabled (run: cbp enable)"
   fi
 
-  # Hook registered?
-  if grep -q "compact-by-parts" "$SETTINGS" 2>/dev/null; then
-    ok "Hook registered in settings.json"
+  # Hooks registered?
+  if grep -q "artifact-extractor\|artifacts-mcp" "$SETTINGS" 2>/dev/null; then
+    ok "Hooks registered in settings.json"
   else
-    fail "Hook NOT in settings.json (run: cbp install)"
+    fail "Hooks NOT in settings.json (run: cbp install)"
+  fi
+
+  # MCP server registered?
+  CLAUDE_JSON="$HOME/.claude.json"
+  if [ -f "$CLAUDE_JSON" ] && grep -q "artifacts-mcp" "$CLAUDE_JSON" 2>/dev/null; then
+    ok "MCP server registered in ~/.claude.json"
+  else
+    fail "MCP server NOT registered (run: cbp install)"
   fi
 
   # Alias?
@@ -272,54 +298,31 @@ cmd_status() {
     warn "Shell alias not active (run: source ~/.zshrc)"
   fi
 
-  # Gemini?
-  if [ -f "$CONFIG_DIR/config.json" ] && node -e "const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8')); process.exit(c.geminiApiKey ? 0 : 1)" 2>/dev/null; then
-    ok "Gemini API: key in config.json"
-  elif [ -n "${GEMINI_API_KEY:-}" ]; then
-    ok "Gemini API: env var"
-  elif [ -f "$CONFIG_DIR/gemini-key.txt" ]; then
-    ok "Gemini API: key file"
-  elif gcloud auth application-default print-access-token &>/dev/null; then
-    ok "Gemini API: Vertex AI (gcloud ADC)"
-  else
-    fail "Gemini API: not configured (run: cbp set-key YOUR_KEY)"
-  fi
-
-  # Config
-  if [ -f "$CONFIG_DIR/config.json" ]; then
-    ok "Custom config: $CONFIG_DIR/config.json"
-  else
-    echo -e "  ${DIM}Using default config (run: cbp config)${NC}"
-  fi
-
-  # Stats
-  BACKUP_COUNT=$(ls "$CONFIG_DIR/backups/" 2>/dev/null | wc -l | tr -d ' ')
-  LOG_COUNT=$(ls "$CONFIG_DIR/logs/" 2>/dev/null | wc -l | tr -d ' ')
-  COOLDOWN_COUNT=$(ls "$CONFIG_DIR/cooldowns/" 2>/dev/null | wc -l | tr -d ' ')
+  # Sessions
+  SESSION_COUNT=$(ls "$CONFIG_DIR/sessions/"*.jsonl 2>/dev/null | wc -l | tr -d ' ')
   echo ""
-  echo "  Backups:    $BACKUP_COUNT"
-  echo "  Logs:       $LOG_COUNT"
-  echo "  Cooldowns:  $COOLDOWN_COUNT"
+  echo "  Sessions with artifacts: $SESSION_COUNT"
 
-  # Lock file?
-  if [ -f "$CONFIG_DIR/compressing.lock" ]; then
-    warn "Lock file exists! (stale? run: rm $CONFIG_DIR/compressing.lock)"
-  fi
-
-  # Pending files?
-  if [ -f "$CONFIG_DIR/pending-prompt.txt" ]; then
-    warn "Pending prompt exists — compression may have been interrupted"
+  if [ "$SESSION_COUNT" -gt 0 ]; then
+    # Show recent sessions
+    echo ""
+    ls -t "$CONFIG_DIR/sessions/"*.jsonl 2>/dev/null | head -3 | while read f; do
+      local base=$(basename "$f" .jsonl)
+      local lines=$(wc -l < "$f" | tr -d ' ')
+      local size=$(du -h "$f" | cut -f1 | tr -d ' ')
+      echo -e "    ${DIM}${base:0:8}... ${lines} artifacts, ${size}${NC}"
+    done
   fi
 
   echo ""
 }
 
 # ─────────────────────────────────────────────────────────────
-# verify — run installation checks and a dry-run test
+# verify — run installation checks
 # ─────────────────────────────────────────────────────────────
 cmd_verify() {
   echo ""
-  echo -e "${BOLD}compact-by-parts — verify${NC}"
+  echo -e "${BOLD}artifacts-mcp — verify${NC}"
   echo ""
 
   PASS=0
@@ -341,43 +344,42 @@ cmd_verify() {
   check "command -v claude || type claude" \
     "Claude Code CLI"
 
-  check "[ -f '$SETTINGS' ] && grep -q 'compact-by-parts' '$SETTINGS'" \
-    "Hook registered in settings.json"
+  check "[ -f '$SETTINGS' ] && grep -q 'artifact-extractor' '$SETTINGS'" \
+    "PostToolUse hook registered"
 
-  check "[ -f '${REPO_DIR}/bin/compact-by-parts.js' ]" \
-    "Hook entry point exists"
+  check "[ -f '$SETTINGS' ] && grep -q 'precompact-hook' '$SETTINGS'" \
+    "PreCompact hook registered"
 
-  check "[ -f '${REPO_DIR}/bin/cclaude.sh' ]" \
-    "Wrapper script exists"
+  check "[ -f '$SETTINGS' ] && grep -q 'session-end-hook' '$SETTINGS'" \
+    "SessionEnd hook registered"
 
-  check "[ -x '${REPO_DIR}/bin/cclaude.sh' ]" \
-    "Wrapper script is executable"
+  CLAUDE_JSON="$HOME/.claude.json"
+  check "[ -f '$CLAUDE_JSON' ] && grep -q 'artifacts-mcp' '$CLAUDE_JSON'" \
+    "MCP server registered"
 
-  check "node -e \"const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8'));process.exit(c.geminiApiKey?0:1)\" 2>/dev/null || [ -n '${GEMINI_API_KEY:-}' ] || [ -f '$CONFIG_DIR/gemini-key.txt' ] || gcloud auth application-default print-access-token" \
-    "Gemini API access"
+  check "[ -f '${REPO_DIR}/src/artifact-extractor.ts' ]" \
+    "Artifact extractor exists"
+
+  check "[ -f '${REPO_DIR}/src/mcp-server/server.ts' ]" \
+    "MCP server source exists"
+
+  check "[ -d '${REPO_DIR}/node_modules/@modelcontextprotocol' ]" \
+    "MCP SDK installed"
+
+  check "[ -f '${REPO_DIR}/bin/cclaude.sh' ] && [ -x '${REPO_DIR}/bin/cclaude.sh' ]" \
+    "Wrapper script exists and executable"
 
   check "[ -f '$ENABLED_FILE' ]" \
     "Kill switch enabled"
 
-  # Test that hook loads without error (exit 0 is success — means it ran and passed through)
-  info "Testing hook loads..."
-  LOAD_TEST=$(echo '{"prompt":"verify-test","cwd":"/tmp"}' | node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" 2>&1; echo "EXIT:$?")
+  # Test artifact extractor loads
+  info "Testing artifact extractor..."
+  LOAD_TEST=$(echo '{"hook_event_name":"PostToolUse","session_id":"test","tool_name":"Read","tool_input":{"file_path":"/tmp/test.ts"},"tool_output":"ok"}' | node --experimental-strip-types "${REPO_DIR}/src/artifact-extractor.ts" 2>&1; echo "EXIT:$?")
   if echo "$LOAD_TEST" | grep -q "EXIT:0"; then
-    ok "Hook loads and runs (exit 0)"
+    ok "Artifact extractor runs (exit 0)"
     PASS=$((PASS + 1))
   else
-    fail "Hook load test failed: $LOAD_TEST"
-  fi
-  TOTAL=$((TOTAL + 1))
-
-  # Test config
-  info "Testing config..."
-  CONFIG_TEST=$(node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" --config 2>&1 || true)
-  if echo "$CONFIG_TEST" | grep -q "contextThresholdPercent"; then
-    ok "Config loads correctly"
-    PASS=$((PASS + 1))
-  else
-    fail "Config test failed"
+    fail "Artifact extractor failed: $LOAD_TEST"
   fi
   TOTAL=$((TOTAL + 1))
 
@@ -388,140 +390,6 @@ cmd_verify() {
     echo -e "  ${YELLOW}${BOLD}$PASS/$TOTAL checks passed${NC}"
   fi
   echo ""
-}
-
-# ─────────────────────────────────────────────────────────────
-# restore — restore a session from backup
-# ─────────────────────────────────────────────────────────────
-cmd_restore() {
-  local SESSION_ID="${1:-}"
-  local BACKUPS_DIR="$CONFIG_DIR/backups"
-
-  echo ""
-  echo -e "${BOLD}compact-by-parts — restore${NC}"
-  echo ""
-
-  if [ ! -d "$BACKUPS_DIR" ] || [ -z "$(ls "$BACKUPS_DIR" 2>/dev/null)" ]; then
-    fail "No backups found in $BACKUPS_DIR"
-    exit 1
-  fi
-
-  if [ -z "$SESSION_ID" ]; then
-    # List available backups
-    info "Available backups (newest first):"
-    echo ""
-    ls -t "$BACKUPS_DIR"/*.jsonl 2>/dev/null | while read f; do
-      local base=$(basename "$f" .jsonl)
-      local sid=$(echo "$base" | sed 's/-[0-9T].*$//' | head -c 8)
-      local ts=$(echo "$base" | grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T[0-9-]*' | sed 's/-/:/4;s/-/:/4' | head -c 19)
-      local size=$(du -h "$f" | cut -f1 | tr -d ' ')
-      echo -e "    ${sid}...  ${ts}  ${size}"
-    done
-    echo ""
-    echo "  Usage: cbp restore <session-id>"
-    echo "  Tip: paste the first 8 chars, we'll find the latest backup"
-    return
-  fi
-
-  # Find backup
-  BACKUP=$(ls -t "$BACKUPS_DIR"/${SESSION_ID}*.jsonl 2>/dev/null | head -1)
-  if [ -z "$BACKUP" ]; then
-    fail "No backup found for session $SESSION_ID"
-    echo "  Try: cbp restore   (to list all backups)"
-    exit 1
-  fi
-
-  ok "Found backup: $(basename "$BACKUP")"
-  echo "    Size: $(du -h "$BACKUP" | cut -f1 | tr -d ' ')"
-  echo "    Lines: $(wc -l < "$BACKUP" | tr -d ' ')"
-
-  # Find the active JSONL — extract full session ID from backup filename
-  FULL_SESSION_ID=$(basename "$BACKUP" .jsonl | sed 's/-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T.*//')
-  [ -n "$FULL_SESSION_ID" ] && SESSION_ID="$FULL_SESSION_ID"
-
-  FOUND_JSONL=""
-  for dir in "$HOME/.claude/projects/"*/; do
-    [ -d "$dir" ] || continue
-    if [ -f "${dir}${SESSION_ID}.jsonl" ]; then
-      FOUND_JSONL="${dir}${SESSION_ID}.jsonl"
-      break
-    fi
-  done
-
-  if [ -z "$FOUND_JSONL" ]; then
-    fail "Cannot find active JSONL for session $SESSION_ID"
-    echo "  The session file may have been deleted."
-    echo "  To manually restore: cp '$BACKUP' <target-path>"
-    exit 1
-  fi
-
-  info "Active JSONL: $FOUND_JSONL"
-  echo "    Current size: $(du -h "$FOUND_JSONL" | cut -f1 | tr -d ' ')"
-  echo "    Current lines: $(wc -l < "$FOUND_JSONL" | tr -d ' ')"
-
-  # Restore
-  cp "$BACKUP" "$FOUND_JSONL"
-  ok "Restored from backup"
-  echo "    New size: $(du -h "$FOUND_JSONL" | cut -f1 | tr -d ' ')"
-  echo "    New lines: $(wc -l < "$FOUND_JSONL" | tr -d ' ')"
-
-  # Clear cooldown for this session
-  rm -f "$CONFIG_DIR/cooldowns/${SESSION_ID}.txt"
-
-  echo ""
-  echo "  Resume with:"
-  echo "    claude --resume '$SESSION_ID' --dangerously-skip-permissions"
-  echo ""
-}
-
-# ─────────────────────────────────────────────────────────────
-# compress — manually compress a session
-# ─────────────────────────────────────────────────────────────
-cmd_compress() {
-  local TARGET="${1:-}"
-
-  if [ -z "$TARGET" ]; then
-    echo "Usage: cbp compress <session-id or jsonl-path>"
-    echo ""
-    echo "Examples:"
-    echo "  cbp compress f7a5238a-8f77-4476-8d13-34096a65f27f"
-    echo "  cbp compress ~/.claude/projects/-Users.../session.jsonl"
-    exit 1
-  fi
-
-  # If it's a session ID (not a path), find the JSONL
-  if [[ "$TARGET" != */* ]]; then
-    FOUND=""
-    for dir in "$HOME/.claude/projects/"*/; do
-      CANDIDATE=$(ls "${dir}${TARGET}"*.jsonl 2>/dev/null | head -1)
-      if [ -n "$CANDIDATE" ]; then
-        FOUND="$CANDIDATE"
-        break
-      fi
-    done
-    if [ -z "$FOUND" ]; then
-      fail "Cannot find JSONL for session $TARGET"
-      exit 1
-    fi
-    TARGET="$FOUND"
-  fi
-
-  info "Compressing: $TARGET"
-  node --experimental-strip-types "${REPO_DIR}/src/compress-session.ts" "$TARGET"
-}
-
-# ─────────────────────────────────────────────────────────────
-# config — show or edit config
-# ─────────────────────────────────────────────────────────────
-cmd_config() {
-  node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" --config
-}
-
-# ─────────────────────────────────────────────────────────────
-# test — run resume test
-# ─────────────────────────────────────────────────────────────
-cmd_test() {
-  bash "${REPO_DIR}/test-resume.sh"
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -542,7 +410,6 @@ cmd_set_key() {
   local CONFIG_FILE="$CONFIG_DIR/config.json"
 
   if [ -f "$CONFIG_FILE" ]; then
-    # Merge into existing config
     node -e "
 const fs = require('fs');
 const config = JSON.parse(fs.readFileSync('$CONFIG_FILE', 'utf-8'));
@@ -562,7 +429,6 @@ process.stdin.on('end', () => {
 
   ok "Gemini API key saved to $CONFIG_FILE"
 
-  # Verify the key works
   info "Testing API key..."
   local STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$KEY" \
@@ -577,7 +443,32 @@ process.stdin.on('end', () => {
 }
 
 # ─────────────────────────────────────────────────────────────
-# cleanup — remove stale lock/pending files
+# config — show current config
+# ─────────────────────────────────────────────────────────────
+cmd_config() {
+  local CONFIG_FILE="$CONFIG_DIR/config.json"
+  echo ""
+  echo -e "${BOLD}artifacts-mcp — configuration${NC}"
+  echo ""
+  echo "  Config file: $CONFIG_FILE"
+  echo ""
+  if [ -f "$CONFIG_FILE" ]; then
+    # Show config (mask API key)
+    node -e "
+const fs = require('fs');
+const config = JSON.parse(fs.readFileSync('$CONFIG_FILE', 'utf-8'));
+if (config.geminiApiKey) config.geminiApiKey = config.geminiApiKey.slice(0,8) + '...' + config.geminiApiKey.slice(-4);
+console.log(JSON.stringify(config, null, 2));
+"
+  else
+    echo "  No custom config. Using defaults."
+    echo "  Create one: echo '{}' > $CONFIG_FILE"
+  fi
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# cleanup — remove stale files
 # ─────────────────────────────────────────────────────────────
 cmd_cleanup() {
   info "Cleaning up stale files..."
@@ -592,6 +483,17 @@ cmd_cleanup() {
       removed=$((removed + 1))
     fi
   done
+
+  # Clean expired sessions
+  CLEANED=$(node --experimental-strip-types -e "
+import { ArtifactStore } from '${REPO_DIR}/src/mcp-server/store.ts';
+console.log(ArtifactStore.cleanup());
+" 2>/dev/null || echo "0")
+  if [ "$CLEANED" != "0" ]; then
+    ok "Cleaned $CLEANED expired session(s)"
+    removed=$((removed + CLEANED))
+  fi
+
   if [ "$removed" -eq 0 ]; then
     ok "Nothing to clean up"
   fi
@@ -602,29 +504,29 @@ cmd_cleanup() {
 # ─────────────────────────────────────────────────────────────
 cmd_help() {
   echo ""
-  echo -e "${BOLD}compact-by-parts${NC} — smart context compression for Claude Code"
+  echo -e "${BOLD}artifacts-mcp${NC} — session artifacts for Claude Code"
+  echo ""
+  echo "  Extracts and stores artifacts (file paths, errors, commands, URLs)"
+  echo "  from tool calls. After auto-compact, Claude queries them via MCP."
   echo ""
   echo "  Usage: cbp <command> [args]"
   echo ""
   echo "  Setup:"
-  echo "    install     Register hook, set up alias, verify"
-  echo "    uninstall   Remove hook and alias"
+  echo "    install     Register hooks, MCP server, set up alias"
+  echo "    uninstall   Remove hooks, MCP server, alias"
   echo "    verify      Run installation checks"
   echo ""
   echo "  Control:"
-  echo "    enable      Turn on compression"
-  echo "    disable     Turn off (hook passes through silently)"
+  echo "    enable      Turn on artifact extraction"
+  echo "    disable     Turn off (hooks pass through silently)"
   echo "    status      Show current state"
   echo ""
   echo "  API:"
   echo "    set-key <key>   Save Gemini API key to config"
   echo ""
   echo "  Operations:"
-  echo "    compress <id>   Manually compress a session"
-  echo "    restore [id]    Restore session from backup"
-  echo "    cleanup         Remove stale lock/pending files"
-  echo "    config          Show current configuration"
-  echo "    test            Run resume test"
+  echo "    config      Show current configuration"
+  echo "    cleanup     Remove stale files and expired sessions"
   echo ""
 }
 
@@ -641,10 +543,7 @@ case "$COMMAND" in
   disable)   cmd_disable ;;
   status)    cmd_status ;;
   verify)    cmd_verify ;;
-  restore)   cmd_restore "$@" ;;
-  compress)  cmd_compress "$@" ;;
   config)    cmd_config ;;
-  test)      cmd_test ;;
   cleanup)   cmd_cleanup ;;
   set-key)   cmd_set_key "$@" ;;
   help|--help|-h) cmd_help ;;

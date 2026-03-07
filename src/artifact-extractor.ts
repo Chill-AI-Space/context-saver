@@ -3,8 +3,23 @@
  * Deterministically extracts artifacts from tool results.
  * No LLM calls — pure parsing, very fast.
  */
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { ArtifactStore } from './mcp-server/store.ts';
 import type { ArtifactType } from './mcp-server/types.ts';
+
+const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
+const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
+const DEBUG = process.env.ARTIFACTS_MCP_DEBUG === '1';
+
+function debugLog(msg: string): void {
+  if (!DEBUG) return;
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    const ts = new Date().toISOString();
+    appendFileSync(join(LOG_DIR, 'extractor.log'), `[${ts}] ${msg}\n`);
+  } catch {}
+}
 
 interface HookInput {
   session_id: string;
@@ -131,15 +146,22 @@ async function main() {
   }
 
   if (!input.session_id || input.hook_event_name !== 'PostToolUse') {
+    debugLog(`skip: event=${input.hook_event_name} session=${input.session_id || 'none'}`);
     process.exit(0);
   }
+
+  debugLog(`tool=${input.tool_name} session=${input.session_id.slice(0, 8)}`);
 
   const store = new ArtifactStore(input.session_id);
   const artifacts = extractArtifacts(input);
 
+  let stored = 0;
   for (const a of artifacts) {
-    store.storeIfNew(a.type, a.content, a.metadata);
+    const result = store.storeIfNew(a.type, a.content, a.metadata);
+    if (result) stored++;
   }
+
+  debugLog(`  extracted=${artifacts.length} stored=${stored} (${artifacts.map(a => a.type).join(',')})`);
 
   // Exit silently — PostToolUse hooks shouldn't produce output
   process.exit(0);

@@ -7,17 +7,17 @@ set -euo pipefail
 # If anything fails: nothing is installed, user's setup is untouched.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONFIG_DIR="$HOME/.config/compact-by-parts"
+CONFIG_DIR="$HOME/.config/artifacts-mcp"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 TTY_FILE="$CONFIG_DIR/pending-tty.txt"
 FLAGS_FILE="$CONFIG_DIR/pending-flags.txt"
 LOCK_FILE="$CONFIG_DIR/compressing.lock"
 DAEMON_SCRIPT="$SCRIPT_DIR/bin/restorer.sh"
-HOOK_CMD="node --experimental-strip-types $SCRIPT_DIR/bin/compact-by-parts.js"
+HOOK_CMD="node --experimental-strip-types $SCRIPT_DIR/bin/artifacts-mcp.js"
 SETTINGS_FILE="$HOME/.claude/settings.json"
-PLIST_TEMPLATE="$SCRIPT_DIR/com.compact-by-parts.restorer.plist"
-PLIST_DEST="$HOME/Library/LaunchAgents/com.compact-by-parts.restorer.plist"
+PLIST_TEMPLATE="$SCRIPT_DIR/com.artifacts-mcp.restorer.plist"
+PLIST_DEST="$HOME/Library/LaunchAgents/com.artifacts-mcp.restorer.plist"
 TEST_LOG="$CONFIG_DIR/install-test.log"
 
 RED='\033[0;31m'
@@ -164,7 +164,7 @@ echo ""
 # ------------------------------------------------------------------
 info "Installing hook..."
 
-cp "$SETTINGS_FILE" "${SETTINGS_FILE}.pre-compact-by-parts"
+cp "$SETTINGS_FILE" "${SETTINGS_FILE}.pre-artifacts-mcp"
 ok "Settings backed up"
 
 WRITE_OK=$(node -e "
@@ -176,9 +176,9 @@ WRITE_OK=$(node -e "
   if (!s.hooks) s.hooks = {};
   if (!s.hooks.UserPromptSubmit) s.hooks.UserPromptSubmit = [];
 
-  // Remove existing compact-by-parts entries
+  // Remove existing artifacts-mcp entries
   s.hooks.UserPromptSubmit = s.hooks.UserPromptSubmit.filter(
-    h => !h.hooks?.some(hh => hh.command?.includes('compact-by-parts'))
+    h => !h.hooks?.some(hh => hh.command?.includes('artifacts-mcp'))
   );
 
   s.hooks.UserPromptSubmit.push({
@@ -190,18 +190,18 @@ WRITE_OK=$(node -e "
 " "$SETTINGS_FILE" "$HOOK_CMD" 2>/dev/null || true)
 
 if [ "$WRITE_OK" != "ok" ]; then
-  cp "${SETTINGS_FILE}.pre-compact-by-parts" "$SETTINGS_FILE"
+  cp "${SETTINGS_FILE}.pre-artifacts-mcp" "$SETTINGS_FILE"
   fatal "Failed to write hook. Backup restored."
 fi
 
 VERIFY=$(node -e "
   const s = JSON.parse(require('fs').readFileSync(process.argv[1],'utf-8'));
   const h = s.hooks?.UserPromptSubmit || [];
-  console.log(h.some(x => x.hooks?.some(hh => hh.command?.includes('compact-by-parts'))) ? 'ok' : 'fail');
+  console.log(h.some(x => x.hooks?.some(hh => hh.command?.includes('artifacts-mcp'))) ? 'ok' : 'fail');
 " "$SETTINGS_FILE" 2>/dev/null || true)
 
 if [ "$VERIFY" != "ok" ]; then
-  cp "${SETTINGS_FILE}.pre-compact-by-parts" "$SETTINGS_FILE"
+  cp "${SETTINGS_FILE}.pre-artifacts-mcp" "$SETTINGS_FILE"
   fatal "Hook verification failed. Backup restored."
 fi
 ok "Hook installed in settings.json"
@@ -224,10 +224,10 @@ launchctl load "$PLIST_DEST" 2>/dev/null
 ok "Daemon loaded (launchctl)"
 
 # Verify daemon is registered
-if launchctl list | grep -q "com.compact-by-parts.restorer"; then
-  ok "Daemon verified: com.compact-by-parts.restorer"
+if launchctl list | grep -q "com.artifacts-mcp.restorer"; then
+  ok "Daemon verified: com.artifacts-mcp.restorer"
 else
-  warn "Daemon may not be loaded — check: launchctl list | grep compact-by-parts"
+  warn "Daemon may not be loaded — check: launchctl list | grep artifacts-mcp"
 fi
 
 # Clean up test artifacts
@@ -245,11 +245,11 @@ echo -e "  2. When context approaches the limit, the hook compresses it"
 echo -e "  3. The daemon automatically resumes your session in the same Terminal tab"
 echo -e "  4. Your prompt is preserved — no lost messages"
 echo ""
-echo -e "Config: ${CYAN}~/.config/compact-by-parts/config.json${NC}"
-echo -e "Logs:   ${CYAN}~/.config/compact-by-parts/logs/${NC}"
+echo -e "Config: ${CYAN}~/.config/artifacts-mcp/config.json${NC}"
+echo -e "Logs:   ${CYAN}~/.config/artifacts-mcp/logs/${NC}"
 echo -e "Daemon: ${CYAN}$PLIST_DEST${NC}"
 echo ""
 echo -e "To uninstall:"
 echo -e "  ${CYAN}launchctl unload $PLIST_DEST && rm $PLIST_DEST${NC}"
-echo -e "  Then remove the compact-by-parts hook from ${CYAN}$SETTINGS_FILE${NC}"
+echo -e "  Then remove the artifacts-mcp hook from ${CYAN}$SETTINGS_FILE${NC}"
 echo ""

@@ -2,18 +2,20 @@
 # Wrapper for claude that re-launches with saved prompt after context compression.
 # Usage: cclaude [args...]  (or alias claude=cclaude)
 
-CONFIG_DIR="$HOME/.config/compact-by-parts"
+CONFIG_DIR="$HOME/.config/artifacts-mcp"
 PENDING="$CONFIG_DIR/pending-prompt.txt"
 SESSION_FILE="$CONFIG_DIR/pending-session.txt"
 FLAGS_FILE="$CONFIG_DIR/pending-flags.txt"
 CWD_FILE="$CONFIG_DIR/pending-cwd.txt"
 WRAPPER_FILE="$CONFIG_DIR/pending-wrapper.txt"
 
-# Tell the hook we're running through the wrapper (so daemon doesn't interfere)
-export COMPACT_BY_PARTS_WRAPPER=1
+# Tell the hook we're running through the wrapper
+export ARTIFACTS_MCP_WRAPPER=1
+# Enable debug logging for artifact extraction
+export ARTIFACTS_MCP_DEBUG=1
 
 # Trigger auto-compact earlier (50% of effective window ≈ 90K tokens)
-# This is configurable via ~/.config/compact-by-parts/config.json (autoCompactPercent)
+# This is configurable via ~/.config/artifacts-mcp/config.json (autoCompactPercent)
 if [ -f "$CONFIG_DIR/config.json" ]; then
   PCT=$(node -e "try{const c=JSON.parse(require('fs').readFileSync('$CONFIG_DIR/config.json','utf-8'));console.log(c.autoCompactPercent||50)}catch{console.log(50)}" 2>/dev/null)
 else
@@ -59,7 +61,7 @@ while true; do
     fi
 
     echo ""
-    echo "  ↻ compact-by-parts: resuming session..."
+    echo "  ↻ artifacts-mcp: resuming session..."
     echo "  Session: ${SESSION:0:8}..."
     echo "  Prompt preserved ($(echo -n "$PROMPT" | wc -c | tr -d ' ') chars)"
     echo ""

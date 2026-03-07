@@ -1,10 +1,10 @@
 {
-  "name": "compact-by-parts",
+  "name": "artifacts-mcp",
   "version": "0.1.0",
   "description": "Pre-compact context compression hook for Claude Code — preserves important context before auto-compact destroys it",
   "type": "module",
   "bin": {
-    "compact-by-parts": "./bin/compact-by-parts.js"
+    "artifacts-mcp": "./bin/artifacts-mcp.js"
   },
   "scripts": {
     "build": "node --experimental-strip-types --experimental-transform-types src/build.ts",
