@@ -60,11 +60,28 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
   if (tool === 'Write' || tool === 'Edit' || tool === 'Read' || tool === 'MultiEdit') {
     const filePath = toolInput.file_path || toolInput.path || '';
     if (filePath) {
-      artifacts.push({
-        type: 'file_path',
-        content: filePath,
-        metadata: { tool, ...(toolInput.old_string ? { action: 'edit' } : tool === 'Write' ? { action: 'write' } : { action: 'read' }) },
-      });
+      const meta: Record<string, string> = { tool };
+
+      if (tool === 'Edit' && toolInput.old_string) {
+        meta.action = 'edit';
+        // Save a compact diff: what changed
+        const oldSnip = String(toolInput.old_string).slice(0, 100);
+        const newSnip = String(toolInput.new_string || '').slice(0, 100);
+        meta.changed_from = oldSnip;
+        meta.changed_to = newSnip;
+        if (toolInput.replace_all) meta.replace_all = 'true';
+      } else if (tool === 'Write') {
+        meta.action = 'write';
+        const content = String(toolInput.content || '');
+        meta.size = String(content.length);
+        // First meaningful line as hint
+        const firstLine = content.split('\n').find(l => l.trim() && !l.startsWith('#!'))?.trim().slice(0, 100);
+        if (firstLine) meta.first_line = firstLine;
+      } else {
+        meta.action = 'read';
+      }
+
+      artifacts.push({ type: 'file_path', content: filePath, metadata: meta });
 
       // Config file detection
       if (isConfigFile(filePath) && (tool === 'Write' || tool === 'Edit')) {
@@ -81,10 +98,15 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
   if (tool === 'Bash') {
     const cmd = toolInput.command || '';
     if (cmd && cmd.length < 2000) {
+      const cmdMeta: Record<string, string> = { exit_code: String(exitCode ?? '?') };
+      // Claude provides a description of what the command does
+      if (toolInput.description) {
+        cmdMeta.description = String(toolInput.description).slice(0, 200);
+      }
       artifacts.push({
         type: 'command',
         content: cmd,
-        metadata: { exit_code: String(exitCode ?? '?') },
+        metadata: cmdMeta,
       });
     }
 
