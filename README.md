@@ -9,13 +9,19 @@ When context grows too large, Claude Code silently runs "auto-compact" which des
 ## Quick start
 
 ```bash
-git clone <repo-url> ~/compact-by-parts
+git clone https://github.com/user/compact-by-parts.git ~/compact-by-parts
 cd ~/compact-by-parts
 bin/cbp install
 source ~/.zshrc
 ```
 
-That's it. The installer registers the hook, sets up the wrapper alias, checks Gemini access, and verifies everything works.
+That's it. The installer:
+1. Checks prerequisites (Node 22+, Claude CLI, Gemini API)
+2. Registers the hook in `~/.claude/settings.json`
+3. Sets up `claude` alias → wrapper script (for seamless resume)
+4. Adds `bin/` to PATH (so `cbp` works from anywhere)
+5. Creates kill switch file (`~/.config/compact-by-parts/enabled`)
+6. Runs 10 verification checks
 
 ## How it works
 
@@ -42,9 +48,35 @@ You type a prompt
 
 - **Node.js 22+** (for `--experimental-strip-types`)
 - **Claude Code CLI** (`claude` command)
-- **Gemini API access** — one of:
-  - Google Cloud ADC: `gcloud auth application-default login`
-  - API key: `export GEMINI_API_KEY=your-key` or write to `~/.config/compact-by-parts/gemini-key.txt`
+- **Gemini API access** — one of the options below
+
+### Gemini API setup
+
+**Option A — Google Cloud ADC (recommended, higher rate limits):**
+
+```bash
+gcloud auth application-default login \
+  --scopes="https://www.googleapis.com/auth/cloud-platform"
+```
+
+If you have a specific GCP project:
+```bash
+export GOOGLE_CLOUD_PROJECT="your-project-id"
+```
+
+**Option B — Gemini API key:**
+
+Get a key from https://aistudio.google.com/apikey, then either:
+
+```bash
+export GEMINI_API_KEY="YOUR_KEY_HERE"
+```
+
+Or save to file:
+```bash
+mkdir -p ~/.config/compact-by-parts
+echo "YOUR_KEY_HERE" > ~/.config/compact-by-parts/gemini-key.txt
+```
 
 ## CLI tool: `cbp`
 
@@ -230,6 +262,60 @@ compact-by-parts/
 | `~/.config/compact-by-parts/logs/*.json` | Compression logs | Permanent |
 | `~/.config/compact-by-parts/compressing.lock` | Prevents parallel compression | Deleted after compression |
 | `~/.config/compact-by-parts/pending-*.txt` | Resume state files | Deleted after resume |
+
+## Manual setup (without `cbp install`)
+
+If you prefer to set things up manually:
+
+### 1. Register the hook
+
+Add to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --experimental-strip-types /FULL/PATH/TO/compact-by-parts/bin/compact-by-parts.js",
+            "timeout": 120000
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+If you already have `UserPromptSubmit` hooks, add the entry to the existing `hooks` array.
+
+> Use the **full absolute path**. Relative paths won't work because the hook runs from Claude's CWD.
+
+> The `timeout` must be high enough for Gemini compression (120000ms = 2 minutes).
+
+### 2. Set up the wrapper
+
+```bash
+# Add to ~/.zshrc (or ~/.bashrc)
+alias claude="/FULL/PATH/TO/compact-by-parts/bin/cclaude.sh"
+export PATH="/FULL/PATH/TO/compact-by-parts/bin:$PATH"
+source ~/.zshrc
+```
+
+### 3. Enable
+
+```bash
+mkdir -p ~/.config/compact-by-parts
+touch ~/.config/compact-by-parts/enabled
+```
+
+### 4. Verify
+
+```bash
+cbp verify
+```
 
 ## Uninstall
 
