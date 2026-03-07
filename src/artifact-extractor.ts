@@ -3,14 +3,21 @@
  * Deterministically extracts artifacts from tool results.
  * No LLM calls — pure parsing, very fast.
  */
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ArtifactStore } from './mcp-server/store.ts';
 import type { ArtifactType } from './mcp-server/types.ts';
+import { findSessionJsonl, paths } from './claude-paths.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
 const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
+const SNAPSHOT_DIR = paths.snapshotsDir;
 const DEBUG = process.env.ARTIFACTS_MCP_DEBUG === '1';
+
+// Snapshot every ~80K chars of JSONL growth (≈20K tokens buffer)
+const SNAPSHOT_INTERVAL = 80_000;
+// Don't bother snapshotting tiny sessions
+const SNAPSHOT_MIN_SIZE = 200_000; // ~50K tokens
 
 function debugLog(msg: string): void {
   if (!DEBUG) return;
@@ -297,6 +304,54 @@ export function extractArtifacts(input: HookInput): { type: ArtifactType; conten
   return artifacts;
 }
 
+// ── Session JSONL snapshot (rolling safety net) ──
+
+interface SnapshotState {
+  lastSnapshotSize: number;
+  snapshotCount: number;
+  sessionId: string;
+}
+
+function maybeSnapshot(sessionId: string): void {
+  try {
+    mkdirSync(SNAPSHOT_DIR, { recursive: true });
+
+    const jsonlPath = findSessionJsonl(sessionId);
+    if (!jsonlPath) return;
+
+    const fileSize = statSync(jsonlPath).size;
+    if (fileSize < SNAPSHOT_MIN_SIZE) return;
+
+    // Read rolling state
+    const stateFile = join(SNAPSHOT_DIR, `${sessionId}.state.json`);
+    let state: SnapshotState = { lastSnapshotSize: 0, snapshotCount: 0, sessionId };
+    try { state = JSON.parse(readFileSync(stateFile, 'utf-8')); } catch {}
+
+    if (fileSize - state.lastSnapshotSize < SNAPSHOT_INTERVAL) return;
+
+    // Rolling: overwrite previous snapshot
+    const snapshotPath = join(SNAPSHOT_DIR, `${sessionId}.jsonl`);
+    copyFileSync(jsonlPath, snapshotPath);
+
+    state.lastSnapshotSize = fileSize;
+    state.snapshotCount++;
+    writeFileSync(stateFile, JSON.stringify(state));
+
+    // Write latest.json for cclaude.sh auto-restore
+    writeFileSync(join(SNAPSHOT_DIR, 'latest.json'), JSON.stringify({
+      sessionId,
+      snapshotPath,
+      jsonlPath,
+      snapshotSize: fileSize,
+      timestamp: Date.now(),
+    }));
+
+    debugLog(`Snapshot #${state.snapshotCount} saved (JSONL: ${(fileSize / 1024).toFixed(0)}KB)`);
+  } catch (err: any) {
+    debugLog(`Snapshot error: ${err.message}`);
+  }
+}
+
 // ── Main: runs as PostToolUse hook ──
 async function main() {
   let raw = '';
@@ -330,6 +385,9 @@ async function main() {
   }
 
   debugLog(`  extracted=${artifacts.length} stored=${stored} (${artifacts.map(a => a.type).join(',')})`);
+
+  // Rolling snapshot: check if session JSONL grew enough to save a new backup
+  maybeSnapshot(input.session_id);
 
   process.exit(0);
 }

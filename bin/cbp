@@ -66,46 +66,64 @@ cmd_install() {
     ok "Dependencies already installed"
   fi
 
-  # Register hooks in settings.json
-  info "Registering hooks in settings.json..."
-  if [ ! -f "$SETTINGS" ]; then
-    echo '{}' > "$SETTINGS"
-  fi
+  # Register hooks — prefer claude-hooks plugin system, fallback to direct
+  HOOKS_PLUGINS="$HOME/.config/claude-hooks/plugins"
+  if [ -d "$HOOKS_PLUGINS" ]; then
+    info "Installing via claude-hooks plugin system..."
+    ln -sf "$REPO_DIR/src/plugins/post-tool-use.ts" "$HOOKS_PLUGINS/PostToolUse/artifacts-mcp.ts"
+    ln -sf "$REPO_DIR/src/plugins/user-prompt-submit.ts" "$HOOKS_PLUGINS/UserPromptSubmit/artifacts-mcp.ts"
+    ln -sf "$REPO_DIR/src/plugins/pre-compact.ts" "$HOOKS_PLUGINS/PreCompact/artifacts-mcp.ts"
+    ln -sf "$REPO_DIR/src/plugins/session-end.ts" "$HOOKS_PLUGINS/SessionEnd/artifacts-mcp.ts"
+    ok "Plugins installed (PostToolUse, UserPromptSubmit, PreCompact, SessionEnd)"
+  else
+    info "claude-hooks not found — registering hooks directly in settings.json..."
+    if [ ! -f "$SETTINGS" ]; then
+      echo '{}' > "$SETTINGS"
+    fi
 
-  NODE_CMD="node --experimental-strip-types"
-  node -e "
+    NODE_CMD="node --experimental-strip-types"
+    node -e "
 const fs = require('fs');
 const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
 if (!settings.hooks) settings.hooks = {};
 
-function setHook(event, command, timeout) {
-  if (!settings.hooks[event]) settings.hooks[event] = [{ hooks: [] }];
-  const hooks = settings.hooks[event][0].hooks;
-  // Remove old hooks (both compact-by-parts and artifacts-mcp)
-  settings.hooks[event][0].hooks = hooks.filter(h =>
+function setHook(event, command, timeout, matcher) {
+  const template = matcher ? { matcher, hooks: [] } : { hooks: [] };
+  if (!settings.hooks[event]) settings.hooks[event] = [];
+
+  let group = settings.hooks[event].find(g =>
+    g.hooks?.some(h => h.command?.includes('compact-by-parts') || h.command?.includes('artifacts-mcp') || h.command?.includes('artifact-extractor'))
+  );
+
+  if (!group) {
+    group = matcher
+      ? settings.hooks[event].find(g => g.matcher === matcher)
+      : settings.hooks[event].find(g => !g.matcher);
+    if (!group) {
+      group = template;
+      settings.hooks[event].push(group);
+    }
+  }
+
+  if (!group.hooks) group.hooks = [];
+  group.hooks = group.hooks.filter(h =>
     !h.command?.includes('compact-by-parts') && !h.command?.includes('artifacts-mcp') && !h.command?.includes('artifact-extractor')
   );
-  settings.hooks[event][0].hooks.push({ type: 'command', command, timeout });
+  group.hooks.push({ type: 'command', command, timeout });
 }
 
 const repo = '${REPO_DIR}';
 const node = '${NODE_CMD}';
 
-// UserPromptSubmit: extract contacts, URLs, identifiers from user input
 setHook('UserPromptSubmit', node + ' ' + repo + '/src/user-input-extractor.ts', 5000);
-
-// PostToolUse: extract artifacts (fast, no LLM)
-setHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000);
-
-// PreCompact: inject preservation instructions
+setHook('PostToolUse', node + ' ' + repo + '/src/artifact-extractor.ts', 5000, '.*');
 setHook('PreCompact', node + ' ' + repo + '/src/precompact-hook.ts', 10000);
-
-// SessionEnd: mark session ended (24h TTL)
 setHook('SessionEnd', node + ' ' + repo + '/src/session-end-hook.ts', 5000);
 
 fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
 "
-  ok "Hooks registered (UserPromptSubmit, PostToolUse, PreCompact, SessionEnd)"
+    ok "Hooks registered in settings.json (standalone mode)"
+  fi
 
   # Register MCP server for artifacts
   info "Registering artifacts MCP server..."
@@ -191,6 +209,15 @@ cmd_uninstall() {
   echo ""
   echo -e "${BOLD}artifacts-mcp — uninstall${NC}"
   echo ""
+
+  # Remove plugins from claude-hooks
+  HOOKS_PLUGINS="$HOME/.config/claude-hooks/plugins"
+  for event in PostToolUse UserPromptSubmit PreCompact SessionEnd; do
+    if [ -f "$HOOKS_PLUGINS/$event/artifacts-mcp.ts" ]; then
+      rm "$HOOKS_PLUGINS/$event/artifacts-mcp.ts"
+    fi
+  done
+  ok "Plugins removed from claude-hooks"
 
   # Remove hooks from settings.json
   info "Removing hooks from settings.json..."
@@ -346,6 +373,9 @@ cmd_verify() {
 
   check "command -v claude || type claude" \
     "Claude Code CLI"
+
+  check "[ -f '$SETTINGS' ] && grep -q 'user-input-extractor' '$SETTINGS'" \
+    "UserPromptSubmit hook registered"
 
   check "[ -f '$SETTINGS' ] && grep -q 'artifact-extractor' '$SETTINGS'" \
     "PostToolUse hook registered"
@@ -530,6 +560,7 @@ cmd_help() {
   echo "  Operations:"
   echo "    config      Show current configuration"
   echo "    cleanup     Remove stale files and expired sessions"
+  echo "    test        Run self-test suite (path discovery, extraction, store)"
   echo ""
 }
 
@@ -549,6 +580,7 @@ case "$COMMAND" in
   config)    cmd_config ;;
   cleanup)   cmd_cleanup ;;
   set-key)   cmd_set_key "$@" ;;
+  test)      node --experimental-strip-types "${REPO_DIR}/src/self-test.ts" "$(pwd)" ;;
   help|--help|-h) cmd_help ;;
   *)
     fail "Unknown command: $COMMAND"

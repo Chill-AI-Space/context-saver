@@ -13,7 +13,10 @@ export type ArtifactType =
   // Claude stores explicitly (contextual, needs understanding)
   | 'decision'        // "chose Postgres over Mongo because..."
   | 'config'          // env vars, settings, credentials context
-  | 'code_snippet';   // important code worth preserving
+  | 'code_snippet'    // important code worth preserving
+
+  // Auto-generated safety net
+  | 'snapshot';       // session JSONL backup before potential overload
 
 export interface Artifact {
   id: string;

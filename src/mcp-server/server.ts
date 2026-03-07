@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ArtifactStore } from './store.ts';
@@ -8,6 +8,7 @@ import type { ArtifactType } from './types.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
 const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
+const DEBUG = process.env.ARTIFACTS_MCP_DEBUG === '1';
 
 function mcpLog(msg: string): void {
   try {
@@ -16,6 +17,15 @@ function mcpLog(msg: string): void {
     appendFileSync(join(LOG_DIR, 'mcp-calls.log'), `[${ts}] ${msg}\n`);
   } catch {}
   process.stderr.write(`[artifacts-mcp] ${msg}\n`);
+}
+
+function debugLog(msg: string): void {
+  if (!DEBUG) return;
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    const ts = new Date().toISOString();
+    appendFileSync(join(LOG_DIR, 'mcp-debug.log'), `[${ts}] ${msg}\n`);
+  } catch {}
 }
 
 // MCP server doesn't receive session_id from Claude Code.
@@ -38,7 +48,7 @@ server.tool(
   'store_artifact',
   'Store a session artifact for instant retrieval (~0.3ms). Use to preserve contacts with roles, decisions, important code snippets, and config context that would be lost after compaction.',
   {
-    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier'])
+    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier', 'snapshot'])
       .describe('Artifact type'),
     content: z.string()
       .describe('The artifact content (file path, error message, code snippet, etc.)'),
@@ -68,7 +78,7 @@ server.tool(
   'query_artifacts',
   'Instant search (~0.3ms) across all session artifacts: file paths, contacts, errors, commands, URLs, decisions, configs. Auto-collected from every tool call and user message. Use after compaction or anytime you need to recall session context.',
   {
-    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier']).optional()
+    type: z.enum(['file_path', 'error', 'command', 'url', 'decision', 'code_snippet', 'config', 'contact', 'document', 'identifier', 'snapshot']).optional()
       .describe('Filter by artifact type'),
     query: z.string().optional()
       .describe('Text search query (searches content and metadata)'),
@@ -166,6 +176,58 @@ server.tool(
   },
 );
 
+// ── get_snapshot_info ────────────────────────────────────────
+const SNAPSHOT_DIR = join(HOME, '.config', 'artifacts-mcp', 'snapshots');
+
+server.tool(
+  'get_snapshot_info',
+  'Check if a session JSONL snapshot exists (auto-saved safety net before context overload). Shows snapshot size, age, and how to restore.',
+  {},
+  async () => {
+    mcpLog('CALL get_snapshot_info');
+
+    try {
+      mkdirSync(SNAPSHOT_DIR, { recursive: true });
+      const files = readdirSync(SNAPSHOT_DIR).filter(f => f.endsWith('.jsonl'));
+
+      if (files.length === 0) {
+        return { content: [{ type: 'text' as const, text: 'No snapshots found.' }] };
+      }
+
+      const snapshots = files.map(f => {
+        const fullPath = join(SNAPSHOT_DIR, f);
+        const stat = statSync(fullPath);
+        const sessionId = f.replace('.jsonl', '');
+
+        let state = { snapshotCount: 0, lastSnapshotSize: 0 };
+        try {
+          state = JSON.parse(readFileSync(join(SNAPSHOT_DIR, `${sessionId}.state.json`), 'utf-8'));
+        } catch {}
+
+        return {
+          sessionId,
+          sizeKB: Math.round(stat.size / 1024),
+          age: formatAge(stat.mtimeMs),
+          snapshotCount: state.snapshotCount,
+        };
+      }).sort((a, b) => b.sizeKB - a.sizeKB);
+
+      const lines = snapshots.map(s =>
+        `${s.sessionId.slice(0, 8)}... — ${s.sizeKB}KB, ${s.age}, ${s.snapshotCount} snapshots taken`
+      );
+
+      return {
+        content: [{
+          type: 'text' as const,
+          text: `${snapshots.length} snapshot(s):\n\n${lines.join('\n')}\n\nTo restore: copy snapshot JSONL back to ~/.claude/projects/<project>/<session>.jsonl, then claude --resume <session-id>`,
+        }],
+      };
+    } catch (err: any) {
+      return { content: [{ type: 'text' as const, text: `Error: ${err.message}` }] };
+    }
+  },
+);
+
 function formatAge(ts: number): string {
   const diff = Date.now() - ts;
   if (diff < 60_000) return 'just now';
@@ -176,4 +238,27 @@ function formatAge(ts: number): string {
 // ── Start ───────────────────────────────────────────────────
 const transport = new StdioServerTransport();
 await server.connect(transport);
-process.stderr.write(`[artifacts] MCP server started for session ${SESSION_ID}\n`);
+
+// Debug: log ALL MCP protocol messages (initialize, tools/list, etc.)
+if (DEBUG) {
+  const origSend = transport.send.bind(transport);
+  transport.send = (msg: any) => {
+    const s = JSON.stringify(msg);
+    const method = msg.method || (msg.result?.serverInfo ? 'initialize/response' : msg.id ? `response:${msg.id}` : '?');
+    debugLog(`→ OUT [${method}] ${s.slice(0, 800)}`);
+    return origSend(msg);
+  };
+
+  const origOnMessage = transport.onmessage;
+  if (origOnMessage) {
+    transport.onmessage = (msg: any) => {
+      const s = JSON.stringify(msg);
+      const method = msg.method || `response:${msg.id || '?'}`;
+      debugLog(`← IN  [${method}] ${s.slice(0, 800)}`);
+      origOnMessage(msg);
+    };
+  }
+  debugLog('Transport debug hooks installed');
+}
+
+mcpLog('MCP server started');
