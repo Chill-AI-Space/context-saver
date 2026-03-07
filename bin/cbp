@@ -1,0 +1,563 @@
+#!/bin/bash
+# compact-by-parts CLI — install, manage, verify, restore
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
+CONFIG_DIR="$HOME/.config/compact-by-parts"
+SETTINGS="$HOME/.claude/settings.json"
+HOOK_CMD="node --experimental-strip-types ${REPO_DIR}/bin/compact-by-parts.js"
+ENABLED_FILE="$CONFIG_DIR/enabled"
+
+CYAN='\033[0;36m'; GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[0;33m'; NC='\033[0m'; BOLD='\033[1m'; DIM='\033[2m'
+
+info()  { echo -e "${CYAN}[cbp]${NC} $1"; }
+ok()    { echo -e "${GREEN}  ✓${NC} $1"; }
+fail()  { echo -e "${RED}  ✗${NC} $1"; }
+warn()  { echo -e "${YELLOW}  !${NC} $1"; }
+
+# ─────────────────────────────────────────────────────────────
+# install — register hook, set up alias, create config dir
+# ─────────────────────────────────────────────────────────────
+cmd_install() {
+  echo ""
+  echo -e "${BOLD}compact-by-parts — install${NC}"
+  echo ""
+
+  # Check prerequisites
+  info "Checking prerequisites..."
+
+  NODE_VER=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
+  if [ -z "$NODE_VER" ] || [ "$NODE_VER" -lt 22 ]; then
+    fail "Node.js 22+ required (got: $(node --version 2>/dev/null || echo 'not found'))"
+    exit 1
+  fi
+  ok "Node.js $(node --version)"
+
+  if ! command -v claude &>/dev/null && ! type claude &>/dev/null 2>&1; then
+    fail "Claude Code CLI not found"
+    exit 1
+  fi
+  ok "Claude Code CLI found"
+
+  # Check Gemini API access
+  info "Checking Gemini API access..."
+  GEMINI_OK=false
+  if gcloud auth application-default print-access-token &>/dev/null; then
+    ok "Vertex AI (gcloud ADC)"
+    GEMINI_OK=true
+  elif [ -n "${GEMINI_API_KEY:-}" ]; then
+    ok "GEMINI_API_KEY env var"
+    GEMINI_OK=true
+  elif [ -f "$CONFIG_DIR/gemini-key.txt" ]; then
+    ok "Gemini key file"
+    GEMINI_OK=true
+  fi
+
+  if [ "$GEMINI_OK" = false ]; then
+    fail "No Gemini API access. Set up one of:"
+    echo "    1. gcloud auth application-default login"
+    echo "    2. export GEMINI_API_KEY=your-key"
+    echo "    3. echo 'key' > $CONFIG_DIR/gemini-key.txt"
+    exit 1
+  fi
+
+  # Create config directory
+  mkdir -p "$CONFIG_DIR"
+
+  # Register hook in settings.json
+  info "Registering hook in settings.json..."
+  if [ ! -f "$SETTINGS" ]; then
+    echo '{}' > "$SETTINGS"
+  fi
+
+  if grep -q "compact-by-parts" "$SETTINGS" 2>/dev/null; then
+    ok "Hook already registered"
+  else
+    # Use node to safely modify JSON
+    node -e "
+const fs = require('fs');
+const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
+
+if (!settings.hooks) settings.hooks = {};
+if (!settings.hooks.UserPromptSubmit) settings.hooks.UserPromptSubmit = [{ hooks: [] }];
+
+const hooks = settings.hooks.UserPromptSubmit[0].hooks;
+const exists = hooks.some(h => h.command?.includes('compact-by-parts'));
+if (!exists) {
+  hooks.push({
+    type: 'command',
+    command: '${HOOK_CMD}',
+    timeout: 120000
+  });
+}
+
+fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
+"
+    ok "Hook registered"
+  fi
+
+  # Set up shell alias
+  info "Setting up shell alias..."
+  ALIAS_LINE="alias claude=\"${REPO_DIR}/bin/cclaude.sh\""
+  SHELL_RC="$HOME/.zshrc"
+  [ -f "$HOME/.bashrc" ] && [ ! -f "$HOME/.zshrc" ] && SHELL_RC="$HOME/.bashrc"
+
+  # Remove old aliases (context-saver, old paths)
+  if grep -q "cclaude.sh" "$SHELL_RC" 2>/dev/null; then
+    # Update existing alias
+    sed -i '' '/cclaude\.sh/d' "$SHELL_RC"
+    sed -i '' '/context-saver.*cclaude/d' "$SHELL_RC"
+  fi
+
+  echo "" >> "$SHELL_RC"
+  echo "# compact-by-parts: seamless context compression for Claude Code" >> "$SHELL_RC"
+  echo "$ALIAS_LINE" >> "$SHELL_RC"
+  echo "export PATH=\"${REPO_DIR}/bin:\$PATH\"" >> "$SHELL_RC"
+  ok "Alias and PATH added to $SHELL_RC"
+  echo -e "    ${DIM}Run: source $SHELL_RC${NC}"
+
+  # Enable
+  touch "$ENABLED_FILE"
+  ok "Enabled (kill switch ON)"
+
+  echo ""
+  info "Running verification..."
+  cmd_verify
+
+  echo ""
+  echo -e "${GREEN}${BOLD}Installation complete!${NC}"
+  echo ""
+  echo "  Next steps:"
+  echo "    1. source $SHELL_RC"
+  echo "    2. Start Claude: claude --dangerously-skip-permissions"
+  echo ""
+  echo "  Commands:"
+  echo "    cbp status    — show current state"
+  echo "    cbp enable    — turn on compression"
+  echo "    cbp disable   — turn off (hook passes through silently)"
+  echo "    cbp restore   — restore a session from backup"
+  echo "    cbp verify    — run checks"
+  echo "    cbp compress  — manually compress a session"
+  echo "    cbp uninstall — remove everything"
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# uninstall — remove hook, alias, optionally data
+# ─────────────────────────────────────────────────────────────
+cmd_uninstall() {
+  echo ""
+  echo -e "${BOLD}compact-by-parts — uninstall${NC}"
+  echo ""
+
+  # Remove hook from settings.json
+  info "Removing hook from settings.json..."
+  if [ -f "$SETTINGS" ] && grep -q "compact-by-parts" "$SETTINGS"; then
+    node -e "
+const fs = require('fs');
+const settings = JSON.parse(fs.readFileSync('$SETTINGS', 'utf-8'));
+if (settings.hooks?.UserPromptSubmit) {
+  for (const group of settings.hooks.UserPromptSubmit) {
+    if (group.hooks) {
+      group.hooks = group.hooks.filter(h => !h.command?.includes('compact-by-parts'));
+    }
+  }
+}
+fs.writeFileSync('$SETTINGS', JSON.stringify(settings, null, 2) + '\n');
+"
+    ok "Hook removed"
+  else
+    ok "Hook not found (already removed)"
+  fi
+
+  # Remove alias and PATH
+  info "Removing shell alias and PATH..."
+  for rc in "$HOME/.zshrc" "$HOME/.bashrc"; do
+    if [ -f "$rc" ] && grep -q "compact-by-parts" "$rc"; then
+      sed -i '' '/compact-by-parts/d' "$rc"
+      ok "Removed from $rc"
+    fi
+  done
+
+  # Disable
+  rm -f "$ENABLED_FILE"
+  ok "Disabled"
+
+  # Ask about data
+  echo ""
+  echo "  Config and data are in: $CONFIG_DIR"
+  echo "  To remove everything: rm -rf $CONFIG_DIR"
+  echo ""
+  echo -e "${GREEN}Uninstalled.${NC} Restart your shell or run: source ~/.zshrc"
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# enable / disable — flip the kill switch
+# ─────────────────────────────────────────────────────────────
+cmd_enable() {
+  mkdir -p "$CONFIG_DIR"
+  touch "$ENABLED_FILE"
+  ok "Enabled — compression will trigger when context exceeds threshold"
+}
+
+cmd_disable() {
+  rm -f "$ENABLED_FILE"
+  ok "Disabled — hook will pass through silently"
+}
+
+# ─────────────────────────────────────────────────────────────
+# status — show current state
+# ─────────────────────────────────────────────────────────────
+cmd_status() {
+  echo ""
+  echo -e "${BOLD}compact-by-parts — status${NC}"
+  echo ""
+
+  # Enabled?
+  if [ -f "$ENABLED_FILE" ]; then
+    ok "Enabled"
+  else
+    warn "Disabled (run: cbp enable)"
+  fi
+
+  # Hook registered?
+  if grep -q "compact-by-parts" "$SETTINGS" 2>/dev/null; then
+    ok "Hook registered in settings.json"
+  else
+    fail "Hook NOT in settings.json (run: cbp install)"
+  fi
+
+  # Alias?
+  ALIAS_CHECK=$(type claude 2>&1 || true)
+  if echo "$ALIAS_CHECK" | grep -q "cclaude.sh"; then
+    ok "Shell alias active"
+  else
+    warn "Shell alias not active (run: source ~/.zshrc)"
+  fi
+
+  # Gemini?
+  if gcloud auth application-default print-access-token &>/dev/null; then
+    ok "Gemini API: Vertex AI (gcloud ADC)"
+  elif [ -n "${GEMINI_API_KEY:-}" ]; then
+    ok "Gemini API: env var"
+  elif [ -f "$CONFIG_DIR/gemini-key.txt" ]; then
+    ok "Gemini API: key file"
+  else
+    fail "Gemini API: not configured"
+  fi
+
+  # Config
+  if [ -f "$CONFIG_DIR/config.json" ]; then
+    ok "Custom config: $CONFIG_DIR/config.json"
+  else
+    echo -e "  ${DIM}Using default config (run: cbp config)${NC}"
+  fi
+
+  # Stats
+  BACKUP_COUNT=$(ls "$CONFIG_DIR/backups/" 2>/dev/null | wc -l | tr -d ' ')
+  LOG_COUNT=$(ls "$CONFIG_DIR/logs/" 2>/dev/null | wc -l | tr -d ' ')
+  COOLDOWN_COUNT=$(ls "$CONFIG_DIR/cooldowns/" 2>/dev/null | wc -l | tr -d ' ')
+  echo ""
+  echo "  Backups:    $BACKUP_COUNT"
+  echo "  Logs:       $LOG_COUNT"
+  echo "  Cooldowns:  $COOLDOWN_COUNT"
+
+  # Lock file?
+  if [ -f "$CONFIG_DIR/compressing.lock" ]; then
+    warn "Lock file exists! (stale? run: rm $CONFIG_DIR/compressing.lock)"
+  fi
+
+  # Pending files?
+  if [ -f "$CONFIG_DIR/pending-prompt.txt" ]; then
+    warn "Pending prompt exists — compression may have been interrupted"
+  fi
+
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# verify — run installation checks and a dry-run test
+# ─────────────────────────────────────────────────────────────
+cmd_verify() {
+  echo ""
+  echo -e "${BOLD}compact-by-parts — verify${NC}"
+  echo ""
+
+  PASS=0
+  TOTAL=0
+
+  check() {
+    TOTAL=$((TOTAL + 1))
+    if eval "$1" &>/dev/null; then
+      ok "$2"
+      PASS=$((PASS + 1))
+    else
+      fail "$2"
+    fi
+  }
+
+  check "[ $(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1) -ge 22 ]" \
+    "Node.js 22+ ($(node --version 2>/dev/null))"
+
+  check "command -v claude || type claude" \
+    "Claude Code CLI"
+
+  check "[ -f '$SETTINGS' ] && grep -q 'compact-by-parts' '$SETTINGS'" \
+    "Hook registered in settings.json"
+
+  check "[ -f '${REPO_DIR}/bin/compact-by-parts.js' ]" \
+    "Hook entry point exists"
+
+  check "[ -f '${REPO_DIR}/bin/cclaude.sh' ]" \
+    "Wrapper script exists"
+
+  check "[ -x '${REPO_DIR}/bin/cclaude.sh' ]" \
+    "Wrapper script is executable"
+
+  check "gcloud auth application-default print-access-token || [ -n '${GEMINI_API_KEY:-}' ] || [ -f '$CONFIG_DIR/gemini-key.txt' ]" \
+    "Gemini API access"
+
+  check "[ -f '$ENABLED_FILE' ]" \
+    "Kill switch enabled"
+
+  # Test that hook loads without error (exit 0 is success — means it ran and passed through)
+  info "Testing hook loads..."
+  LOAD_TEST=$(echo '{"prompt":"verify-test","cwd":"/tmp"}' | node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" 2>&1; echo "EXIT:$?")
+  if echo "$LOAD_TEST" | grep -q "EXIT:0"; then
+    ok "Hook loads and runs (exit 0)"
+    PASS=$((PASS + 1))
+  else
+    fail "Hook load test failed: $LOAD_TEST"
+  fi
+  TOTAL=$((TOTAL + 1))
+
+  # Test config
+  info "Testing config..."
+  CONFIG_TEST=$(node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" --config 2>&1 || true)
+  if echo "$CONFIG_TEST" | grep -q "contextThresholdPercent"; then
+    ok "Config loads correctly"
+    PASS=$((PASS + 1))
+  else
+    fail "Config test failed"
+  fi
+  TOTAL=$((TOTAL + 1))
+
+  echo ""
+  if [ "$PASS" -eq "$TOTAL" ]; then
+    echo -e "  ${GREEN}${BOLD}All $TOTAL checks passed${NC}"
+  else
+    echo -e "  ${YELLOW}${BOLD}$PASS/$TOTAL checks passed${NC}"
+  fi
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# restore — restore a session from backup
+# ─────────────────────────────────────────────────────────────
+cmd_restore() {
+  local SESSION_ID="${1:-}"
+  local BACKUPS_DIR="$CONFIG_DIR/backups"
+
+  echo ""
+  echo -e "${BOLD}compact-by-parts — restore${NC}"
+  echo ""
+
+  if [ ! -d "$BACKUPS_DIR" ] || [ -z "$(ls "$BACKUPS_DIR" 2>/dev/null)" ]; then
+    fail "No backups found in $BACKUPS_DIR"
+    exit 1
+  fi
+
+  if [ -z "$SESSION_ID" ]; then
+    # List available backups
+    info "Available backups (newest first):"
+    echo ""
+    ls -t "$BACKUPS_DIR"/*.jsonl 2>/dev/null | while read f; do
+      local base=$(basename "$f" .jsonl)
+      local sid=$(echo "$base" | sed 's/-[0-9T].*$//' | head -c 8)
+      local ts=$(echo "$base" | grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T[0-9-]*' | sed 's/-/:/4;s/-/:/4' | head -c 19)
+      local size=$(du -h "$f" | cut -f1 | tr -d ' ')
+      echo -e "    ${sid}...  ${ts}  ${size}"
+    done
+    echo ""
+    echo "  Usage: cbp restore <session-id>"
+    echo "  Tip: paste the first 8 chars, we'll find the latest backup"
+    return
+  fi
+
+  # Find backup
+  BACKUP=$(ls -t "$BACKUPS_DIR"/${SESSION_ID}*.jsonl 2>/dev/null | head -1)
+  if [ -z "$BACKUP" ]; then
+    fail "No backup found for session $SESSION_ID"
+    echo "  Try: cbp restore   (to list all backups)"
+    exit 1
+  fi
+
+  ok "Found backup: $(basename "$BACKUP")"
+  echo "    Size: $(du -h "$BACKUP" | cut -f1 | tr -d ' ')"
+  echo "    Lines: $(wc -l < "$BACKUP" | tr -d ' ')"
+
+  # Find the active JSONL — extract full session ID from backup filename
+  FULL_SESSION_ID=$(basename "$BACKUP" .jsonl | sed 's/-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T.*//')
+  [ -n "$FULL_SESSION_ID" ] && SESSION_ID="$FULL_SESSION_ID"
+
+  FOUND_JSONL=""
+  for dir in "$HOME/.claude/projects/"*/; do
+    [ -d "$dir" ] || continue
+    if [ -f "${dir}${SESSION_ID}.jsonl" ]; then
+      FOUND_JSONL="${dir}${SESSION_ID}.jsonl"
+      break
+    fi
+  done
+
+  if [ -z "$FOUND_JSONL" ]; then
+    fail "Cannot find active JSONL for session $SESSION_ID"
+    echo "  The session file may have been deleted."
+    echo "  To manually restore: cp '$BACKUP' <target-path>"
+    exit 1
+  fi
+
+  info "Active JSONL: $FOUND_JSONL"
+  echo "    Current size: $(du -h "$FOUND_JSONL" | cut -f1 | tr -d ' ')"
+  echo "    Current lines: $(wc -l < "$FOUND_JSONL" | tr -d ' ')"
+
+  # Restore
+  cp "$BACKUP" "$FOUND_JSONL"
+  ok "Restored from backup"
+  echo "    New size: $(du -h "$FOUND_JSONL" | cut -f1 | tr -d ' ')"
+  echo "    New lines: $(wc -l < "$FOUND_JSONL" | tr -d ' ')"
+
+  # Clear cooldown for this session
+  rm -f "$CONFIG_DIR/cooldowns/${SESSION_ID}.txt"
+
+  echo ""
+  echo "  Resume with:"
+  echo "    claude --resume '$SESSION_ID' --dangerously-skip-permissions"
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# compress — manually compress a session
+# ─────────────────────────────────────────────────────────────
+cmd_compress() {
+  local TARGET="${1:-}"
+
+  if [ -z "$TARGET" ]; then
+    echo "Usage: cbp compress <session-id or jsonl-path>"
+    echo ""
+    echo "Examples:"
+    echo "  cbp compress f7a5238a-8f77-4476-8d13-34096a65f27f"
+    echo "  cbp compress ~/.claude/projects/-Users.../session.jsonl"
+    exit 1
+  fi
+
+  # If it's a session ID (not a path), find the JSONL
+  if [[ "$TARGET" != */* ]]; then
+    FOUND=""
+    for dir in "$HOME/.claude/projects/"*/; do
+      CANDIDATE=$(ls "${dir}${TARGET}"*.jsonl 2>/dev/null | head -1)
+      if [ -n "$CANDIDATE" ]; then
+        FOUND="$CANDIDATE"
+        break
+      fi
+    done
+    if [ -z "$FOUND" ]; then
+      fail "Cannot find JSONL for session $TARGET"
+      exit 1
+    fi
+    TARGET="$FOUND"
+  fi
+
+  info "Compressing: $TARGET"
+  node --experimental-strip-types "${REPO_DIR}/src/compress-session.ts" "$TARGET"
+}
+
+# ─────────────────────────────────────────────────────────────
+# config — show or edit config
+# ─────────────────────────────────────────────────────────────
+cmd_config() {
+  node --experimental-strip-types "${REPO_DIR}/bin/compact-by-parts.js" --config
+}
+
+# ─────────────────────────────────────────────────────────────
+# test — run resume test
+# ─────────────────────────────────────────────────────────────
+cmd_test() {
+  bash "${REPO_DIR}/test-resume.sh"
+}
+
+# ─────────────────────────────────────────────────────────────
+# cleanup — remove stale lock/pending files
+# ─────────────────────────────────────────────────────────────
+cmd_cleanup() {
+  info "Cleaning up stale files..."
+  local removed=0
+  for f in "$CONFIG_DIR/pending-prompt.txt" "$CONFIG_DIR/pending-session.txt" \
+           "$CONFIG_DIR/pending-tty.txt" "$CONFIG_DIR/pending-flags.txt" \
+           "$CONFIG_DIR/pending-cwd.txt" "$CONFIG_DIR/pending-wrapper.txt" \
+           "$CONFIG_DIR/compressing.lock" "$CONFIG_DIR/prompt-backup.txt"; do
+    if [ -f "$f" ]; then
+      rm -f "$f"
+      ok "Removed $(basename "$f")"
+      removed=$((removed + 1))
+    fi
+  done
+  if [ "$removed" -eq 0 ]; then
+    ok "Nothing to clean up"
+  fi
+}
+
+# ─────────────────────────────────────────────────────────────
+# help
+# ─────────────────────────────────────────────────────────────
+cmd_help() {
+  echo ""
+  echo -e "${BOLD}compact-by-parts${NC} — smart context compression for Claude Code"
+  echo ""
+  echo "  Usage: cbp <command> [args]"
+  echo ""
+  echo "  Setup:"
+  echo "    install     Register hook, set up alias, verify"
+  echo "    uninstall   Remove hook and alias"
+  echo "    verify      Run installation checks"
+  echo ""
+  echo "  Control:"
+  echo "    enable      Turn on compression"
+  echo "    disable     Turn off (hook passes through silently)"
+  echo "    status      Show current state"
+  echo ""
+  echo "  Operations:"
+  echo "    compress <id>   Manually compress a session"
+  echo "    restore [id]    Restore session from backup"
+  echo "    cleanup         Remove stale lock/pending files"
+  echo "    config          Show current configuration"
+  echo "    test            Run resume test"
+  echo ""
+}
+
+# ─────────────────────────────────────────────────────────────
+# main dispatcher
+# ─────────────────────────────────────────────────────────────
+COMMAND="${1:-help}"
+shift 2>/dev/null || true
+
+case "$COMMAND" in
+  install)   cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  enable)    cmd_enable ;;
+  disable)   cmd_disable ;;
+  status)    cmd_status ;;
+  verify)    cmd_verify ;;
+  restore)   cmd_restore "$@" ;;
+  compress)  cmd_compress "$@" ;;
+  config)    cmd_config ;;
+  test)      cmd_test ;;
+  cleanup)   cmd_cleanup ;;
+  help|--help|-h) cmd_help ;;
+  *)
+    fail "Unknown command: $COMMAND"
+    cmd_help
+    exit 1
+    ;;
+esac
