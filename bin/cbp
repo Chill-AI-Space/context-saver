@@ -374,16 +374,18 @@ cmd_verify() {
   check "command -v claude || type claude" \
     "Claude Code CLI"
 
-  check "[ -f '$SETTINGS' ] && grep -q 'user-input-extractor' '$SETTINGS'" \
+  HOOKS_PLUGINS="$HOME/.config/claude-hooks/plugins"
+
+  check "[ -f '$HOOKS_PLUGINS/UserPromptSubmit/artifacts-mcp.ts' ] || ([ -f '$SETTINGS' ] && grep -q 'user-input-extractor' '$SETTINGS')" \
     "UserPromptSubmit hook registered"
 
-  check "[ -f '$SETTINGS' ] && grep -q 'artifact-extractor' '$SETTINGS'" \
+  check "[ -f '$HOOKS_PLUGINS/PostToolUse/artifacts-mcp.ts' ] || ([ -f '$SETTINGS' ] && grep -q 'artifact-extractor' '$SETTINGS')" \
     "PostToolUse hook registered"
 
-  check "[ -f '$SETTINGS' ] && grep -q 'precompact-hook' '$SETTINGS'" \
+  check "[ -f '$HOOKS_PLUGINS/PreCompact/artifacts-mcp.ts' ] || ([ -f '$SETTINGS' ] && grep -q 'precompact-hook' '$SETTINGS')" \
     "PreCompact hook registered"
 
-  check "[ -f '$SETTINGS' ] && grep -q 'session-end-hook' '$SETTINGS'" \
+  check "[ -f '$HOOKS_PLUGINS/SessionEnd/artifacts-mcp.ts' ] || ([ -f '$SETTINGS' ] && grep -q 'session-end-hook' '$SETTINGS')" \
     "SessionEnd hook registered"
 
   CLAUDE_JSON="$HOME/.claude.json"
