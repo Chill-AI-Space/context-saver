@@ -562,6 +562,7 @@ cmd_help() {
   echo "  Operations:"
   echo "    config      Show current configuration"
   echo "    cleanup     Remove stale files and expired sessions"
+  echo "    index       Index all past sessions (extract artifacts from transcripts)"
   echo "    test        Run self-test suite (path discovery, extraction, store)"
   echo ""
 }
@@ -582,6 +583,7 @@ case "$COMMAND" in
   config)    cmd_config ;;
   cleanup)   cmd_cleanup ;;
   set-key)   cmd_set_key "$@" ;;
+  index)     node --experimental-strip-types "${REPO_DIR}/src/index-sessions.ts" "$@" ;;
   test)      node --experimental-strip-types "${REPO_DIR}/src/self-test.ts" "$(pwd)" ;;
   help|--help|-h) cmd_help ;;
   *)

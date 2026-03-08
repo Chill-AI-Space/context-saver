@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ArtifactStore } from './store.ts';
@@ -52,14 +52,18 @@ server.tool(
       .describe('Artifact type'),
     content: z.string()
       .describe('The artifact content (file path, error message, code snippet, etc.)'),
-    metadata: z.record(z.string()).optional()
-      .describe('Optional key-value metadata (e.g., {file: "src/index.ts", line: "42"})'),
+    metadata: z.string().optional()
+      .describe('Optional JSON object with key-value metadata, e.g. {"file":"src/index.ts","line":"42"}'),
   },
   async ({ type, content, metadata }) => {
     mcpLog(`CALL store_artifact type=${type} content=${content.slice(0, 80)}`);
+    let metaObj: Record<string, string> = {};
+    if (metadata) {
+      try { metaObj = JSON.parse(metadata); } catch {}
+    }
     const sessionId = ArtifactStore.findActiveSessionId() || 'manual';
     const store = new ArtifactStore(sessionId);
-    const artifact = store.storeIfNew(type as ArtifactType, content, metadata || {});
+    const artifact = store.storeIfNew(type as ArtifactType, content, metaObj);
     if (!artifact) {
       return { content: [{ type: 'text' as const, text: 'Duplicate artifact (already stored recently)' }] };
     }
@@ -224,6 +228,141 @@ server.tool(
       };
     } catch (err: any) {
       return { content: [{ type: 'text' as const, text: `Error: ${err.message}` }] };
+    }
+  },
+);
+
+// ── get_artifact_context ──────────────────────────────────────
+server.tool(
+  'get_artifact_context',
+  'Retrieve the original conversation context around an artifact. Returns ~5 messages before and after the tool call or user message where this artifact appeared. Use when an artifact content is not self-explanatory.',
+  {
+    artifact_id: z.string().describe('The artifact UUID (from query_artifacts results)'),
+  },
+  async ({ artifact_id }) => {
+    mcpLog(`CALL get_artifact_context id=${artifact_id}`);
+
+    // Find the artifact across all sessions
+    const allArtifacts = ArtifactStore.getActiveArtifacts();
+    const artifact = allArtifacts.find(a => a.id === artifact_id);
+
+    if (!artifact) {
+      return { content: [{ type: 'text' as const, text: 'Artifact not found.' }] };
+    }
+
+    const sessionId = artifact.session_id;
+    const timestamp = artifact.metadata.timestamp ? Number(artifact.metadata.timestamp) : artifact.created_at;
+    const toolUseId = artifact.metadata.tool_use_id || '';
+
+    // Find the session transcript
+    const PROJECTS_DIR = join(HOME, '.claude', 'projects');
+    let transcriptPath: string | null = null;
+
+    try {
+      const dirs = readdirSync(PROJECTS_DIR);
+      for (const dir of dirs) {
+        const candidate = join(PROJECTS_DIR, dir, `${sessionId}.jsonl`);
+        if (existsSync(candidate)) {
+          transcriptPath = candidate;
+          break;
+        }
+      }
+    } catch {}
+
+    if (!transcriptPath) {
+      // Return what we have from metadata
+      const meta = Object.entries(artifact.metadata)
+        .filter(([k]) => !['timestamp', 'tool_use_id', 'message_uuid'].includes(k))
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ');
+      return {
+        content: [{
+          type: 'text' as const,
+          text: `Transcript not found for session ${sessionId.slice(0, 8)}.\n\nArtifact: [${artifact.type}] ${artifact.content}\nMetadata: ${meta || 'none'}\nCreated: ${new Date(artifact.created_at).toISOString()}`,
+        }],
+      };
+    }
+
+    // Read transcript and find context around the artifact
+    try {
+      const lines = readFileSync(transcriptPath, 'utf-8').split('\n').filter(l => l.trim());
+      const messages: { index: number; type: string; role: string; preview: string; ts: number }[] = [];
+
+      let matchIndex = -1;
+
+      for (let i = 0; i < lines.length; i++) {
+        let obj: any;
+        try { obj = JSON.parse(lines[i]); } catch { continue; }
+
+        const msgType = obj.type || '';
+        const content = obj.message?.content;
+        let preview = '';
+        let ts = obj.timestamp || 0;
+
+        if (typeof content === 'string') {
+          preview = content.slice(0, 300);
+        } else if (Array.isArray(content)) {
+          // Check for matching tool_use_id
+          for (const part of content) {
+            if (toolUseId && (part.id === toolUseId || part.tool_use_id === toolUseId)) {
+              matchIndex = messages.length;
+            }
+            if (part.type === 'text') {
+              preview += (preview ? ' | ' : '') + (part.text || '').slice(0, 200);
+            }
+            if (part.type === 'tool_use') {
+              preview += (preview ? ' | ' : '') + `[${part.name}] ${JSON.stringify(part.input || {}).slice(0, 100)}`;
+            }
+            if (part.type === 'tool_result') {
+              const text = Array.isArray(part.content)
+                ? part.content.filter((p: any) => p.type === 'text').map((p: any) => p.text).join(' ')
+                : String(part.content || '');
+              preview += (preview ? ' | ' : '') + `[result] ${text.slice(0, 200)}`;
+            }
+          }
+        }
+
+        if (preview) {
+          messages.push({ index: i, type: msgType, role: msgType, preview, ts });
+        }
+
+        // Fallback: match by timestamp proximity (within 2 seconds)
+        if (matchIndex === -1 && ts && Math.abs(ts - timestamp) < 2000) {
+          matchIndex = messages.length - 1;
+        }
+      }
+
+      if (matchIndex === -1) {
+        // Last resort: find closest timestamp
+        let closestDist = Infinity;
+        for (let i = 0; i < messages.length; i++) {
+          const dist = Math.abs(messages[i].ts - timestamp);
+          if (dist < closestDist) {
+            closestDist = dist;
+            matchIndex = i;
+          }
+        }
+      }
+
+      // Extract window around match
+      const windowSize = 5;
+      const start = Math.max(0, matchIndex - windowSize);
+      const end = Math.min(messages.length, matchIndex + windowSize + 1);
+      const window = messages.slice(start, end);
+
+      const contextLines = window.map((m, i) => {
+        const marker = (start + i) === matchIndex ? '>>>' : '   ';
+        return `${marker} [${m.role}] ${m.preview}`;
+      });
+
+      return {
+        content: [{
+          type: 'text' as const,
+          text: `Context for [${artifact.type}] ${artifact.content.slice(0, 100)}:\n\n${contextLines.join('\n\n')}`,
+        }],
+      };
+    } catch (err: any) {
+      return { content: [{ type: 'text' as const, text: `Error reading transcript: ${err.message}` }] };
     }
   },
 );

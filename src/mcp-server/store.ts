@@ -5,7 +5,7 @@ import type { Artifact, ArtifactType, SessionMeta } from './types.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
 const SESSIONS_DIR = join(HOME, '.config', 'artifacts-mcp', 'sessions');
-const TTL_HOURS = 24;
+const TTL_DAYS = 90;
 
 export class ArtifactStore {
   private sessionId: string;
@@ -44,7 +44,7 @@ export class ArtifactStore {
       created_at: Date.now(),
     };
     appendFileSync(this.artifactsPath, JSON.stringify(artifact) + '\n');
-    this.cache = null; // invalidate
+    this.cache = null;
     return artifact;
   }
 
@@ -150,7 +150,7 @@ export class ArtifactStore {
     return this.store(type, content, metadata);
   }
 
-  /** Get artifacts from the most recently active session (or all active sessions) */
+  /** Get artifacts from all active sessions */
   static getActiveArtifacts(): Artifact[] {
     try {
       const files = readdirSync(SESSIONS_DIR).filter(f => f.endsWith('.jsonl'));
@@ -205,7 +205,7 @@ export class ArtifactStore {
           const raw = readFileSync(join(SESSIONS_DIR, metaFile), 'utf-8');
           const meta = JSON.parse(raw) as SessionMeta;
 
-          if (meta.ended_at && (Date.now() - meta.ended_at) > TTL_HOURS * 60 * 60 * 1000) {
+          if (meta.ended_at && (Date.now() - meta.ended_at) > TTL_DAYS * 24 * 60 * 60 * 1000) {
             const sessionId = metaFile.replace('.meta.json', '');
             const artifactsFile = join(SESSIONS_DIR, `${sessionId}.jsonl`);
 

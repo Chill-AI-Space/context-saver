@@ -1,12 +1,10 @@
 /**
  * PreCompact hook — fires before Claude's auto-compact.
- * 1. Enriches raw artifacts via Gemini Flash (adds descriptions)
- * 2. Outputs preservation instructions to stdout (added to compact prompt)
+ * Outputs preservation instructions to stdout (added to compact prompt).
  */
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ArtifactStore } from './mcp-server/store.ts';
-import { enrichArtifacts } from './enrichment.ts';
 
 const HOME = process.env.HOME || process.env.USERPROFILE || '/tmp';
 const LOG_DIR = join(HOME, '.config', 'artifacts-mcp', 'logs');
@@ -47,22 +45,14 @@ async function main() {
 
   debugLog(`PreCompact fired for session ${input.session_id.slice(0, 8)}`);
 
-  // Step 1: Enrich artifacts with Gemini Flash
-  try {
-    const result = await enrichArtifacts(input.session_id, input.transcript_path);
-    debugLog(`Enrichment: ${result.enriched}/${result.total} enriched${result.error ? ` (error: ${result.error})` : ''}`);
-  } catch (err: any) {
-    debugLog(`Enrichment failed: ${err.message}`);
-  }
-
-  // Step 2: Build preservation instructions
   const store = new ArtifactStore(input.session_id);
   const summary = store.getSummary();
 
   const instructions: string[] = [];
 
   instructions.push('IMPORTANT: Session artifacts are available via the "artifacts-mcp" MCP server.');
-  instructions.push('After compaction, immediately call get_session_summary to recover lost context.');
+  instructions.push('After compaction, call get_session_summary to recover lost context.');
+  instructions.push('For any artifact that needs context, call get_artifact_context with its ID.');
   instructions.push('');
 
   if (summary.total > 0) {
@@ -78,26 +68,22 @@ async function main() {
   instructions.push('- ALL URLs, credentials context, configuration');
   instructions.push('- Keep last 3-5 user messages near-verbatim');
 
-  // List enriched contacts
+  // List contacts
   const contacts = store.query({ type: 'contact', limit: 20 });
   if (contacts.length > 0) {
     instructions.push('');
     instructions.push('Contacts in this session:');
     for (const c of contacts) {
-      const desc = c.metadata.description || c.metadata.kind || '';
-      instructions.push(`  - ${c.content}${desc ? ` — ${desc}` : ''}`);
+      instructions.push(`  - ${c.content} (${c.metadata.kind || 'unknown'})`);
     }
   }
 
-  // List file paths
+  // List file paths (unique)
   const filePaths = store.query({ type: 'file_path', limit: 30 });
   if (filePaths.length > 0) {
     instructions.push('');
     instructions.push('Files referenced:');
-    const unique = [...new Set(filePaths.map(a => {
-      const desc = a.metadata.description || '';
-      return desc ? `${a.content} — ${desc}` : a.content;
-    }))];
+    const unique = [...new Set(filePaths.map(a => a.content))];
     for (const fp of unique.slice(0, 30)) {
       instructions.push(`  - ${fp}`);
     }
